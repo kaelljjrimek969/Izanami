@@ -424,5 +424,278 @@ jobs:
           # TCP: batasi data belum terkirim di buffer 256KB (kurangi bufferbloat saat upload)
           patch("net/ipv4/tcp_ipv4.c", r"(sysctl_tcp_notsent_lowat\s*=\s*)UINT_MAX;", r"\g<1>262144;", "tcp_notsent_lowat_256k")
           # Buffer socket default 2x (UDP burst tidak mudah drop)
-          patch("net/core/sock.c", r"(sysctl_rmem_default\s+__read_mostly\s*=\s*)SK_RMEM_MAX;", r"\g<1>(SK_RMEM_MAX * 2);", "rmem_default_2x")
-          patch("net/core/sock.c", r"(sysctl_wmem_default\s+__read_mostly\s*=\s*)SK_WMEM_MAX;", r"\g<1>(SK_WMEM_MAX * 2);", "w
+          for d in ("rmem", "wmem"):
+              D = d.upper()
+              pat = r"(sysctl_" + d + r"_default\s+__read_mostly\s*=\s*)SK_" + D + "_MAX;"
+              rep = r"\g<1>(SK_" + D + "_MAX * 2);"
+              patch("net/core/sock.c", pat, rep, d + "_default_2x")
+          # Child runs first: proses/thread baru langsung jalan setelah fork (buka app lebih sigap)
+          patch("kernel/sched/fair.c", r"(unsigned int\s+sysctl_sched_child_runs_first\s+__read_mostly)\s*;", r"\g<1> = 1;", "child_runs_first")
+          # Budget softirq jaringan 300 -> 600
+          patch("net/core/dev.c", r"(int\s+netdev_budget\s+__read_mostly\s*=\s*)300;", r"\g<1>600;", "netdev_budget_600")
+          PY
+          git diff -U0 kernel/sched/cpufreq_schedutil.c mm/vmstat.c net/ipv4/tcp_ipv4.c kernel/sched/fair.c kernel/time/timer.c fs/f2fs/gc.h mm/compaction.c net/core/sock.c net/core/dev.c | grep -E '^[+-][^+-]' || true
+
+      - name: Tweak jaringan (TCP_NODELAY + buffer)
+        if: ${{ inputs.net_tweak }}
+        run: |
+          python3 - <<'PY'
+          import re
+          def patch(path, pattern, repl, label):
+              try:
+                  s = open(path).read()
+              except FileNotFoundError:
+                  print(f"::warning::{label}: {path} tidak ada"); return
+              n, k = re.subn(pattern, repl, s)
+              if k == 0:
+                  print(f"::warning::{label}: pola tidak ketemu (dilewati, tidak fatal)"); return
+              open(path, "w").write(n); print(f"OK {label} ({k}x)")
+
+          # Nagle off sejak socket dibuat (setsockopt dari app masih bisa menimpa)
+          patch("net/ipv4/tcp.c", r"(\ttp->out_of_order_queue = RB_ROOT;\n)",
+                r"\g<1>\ttp->nonagle = TCP_NAGLE_OFF;\n", "tcp_nodelay_default")
+          # Buffer default TCP: rmem 128K -> 256K, wmem 16K -> 128K
+          patch("net/ipv4/tcp.c", r"(sysctl_tcp_rmem\[1\]\s*=\s*)131072;", r"\g<1>262144;", "tcp_rmem_default_256k")
+          patch("net/ipv4/tcp.c", r"(sysctl_tcp_wmem\[1\]\s*=\s*)16\s*\*\s*1024;", r"\g<1>131072;", "tcp_wmem_default_128k")
+          # Batas maksimum auto-tuning minimal 6MB
+          patch("net/ipv4/tcp.c", r"(sysctl_tcp_rmem\[2\]\s*=\s*)max\(131072,\s*max_rshare\);", r"\g<1>max(6 * 1024 * 1024, max_rshare);", "tcp_rmem_max_6m")
+          patch("net/ipv4/tcp.c", r"(sysctl_tcp_wmem\[2\]\s*=\s*)max\(64\s*\*\s*1024,\s*max_wshare\);", r"\g<1>max(6 * 1024 * 1024, max_wshare);", "tcp_wmem_max_6m")
+          PY
+          git diff -U0 net/ipv4/tcp.c | grep -E '^[+-][^+-]' || true
+
+      - name: Uclamp min top-app
+        if: ${{ inputs.uclamp_top_app }}
+        run: |
+          python3 - <<'PY'
+          import re
+          p = "kernel/sched/core.c"
+          s = open(p).read()
+          pat = re.compile(r"(static int cpu_cgroup_css_online\(.*?CONFIG_UCLAMP_TASK_GROUP[^\n]*\n.*?)(\tcpu_util_update_eff\(css\);)", re.S)
+          add = ("\t/* Kaelltzyy: uclamp.min default 128 untuk cgroup top-app */\n"
+                 "\tif (css->cgroup && css->cgroup->kn && css->cgroup->kn->name &&\n"
+                 "\t    !strcmp(css->cgroup->kn->name, \"top-app\"))\n"
+                 "\t\tuclamp_se_set(&css_tg(css)->uclamp_req[UCLAMP_MIN], 128, true);\n")
+          n, k = pat.subn(lambda m: m.group(1) + add + m.group(2), s, count=1)
+          if k == 0:
+              print("::warning::uclamp top-app: pola cpu_cgroup_css_online tidak ketemu (dilewati)")
+          else:
+              open(p, "w").write(n); print("OK uclamp top-app min 128")
+          PY
+          git diff -U0 kernel/sched/core.c | grep -E '^[+-][^+-]' || true
+
+      - name: Info versi kernel
+        run: |
+          make kernelversion
+          git log -3 --oneline || true
+          echo "--- BORE ---"
+          grep -rn "SCHED_BORE" init/Kconfig kernel/sched/Kconfig 2>/dev/null | head -3 || true
+          echo "--- BORE tunables (nama parameter) ---"
+          grep -rn "burst" kernel/sched/fair.c kernel/sysctl.c include/linux/sched.h 2>/dev/null | head -n 40 || true
+          echo "--- BBR ---"
+          grep -n -i "bbrv3\|BBR v3" net/ipv4/tcp_bbr.c | head -3 || true
+
+      - name: Build kernel
+        run: |
+          set -o pipefail
+          export PATH="$HOME/neutron/bin:$PATH"
+          export CCACHE_DIR="$HOME/.ccache"
+          export CCACHE_MAXSIZE=5G
+          export CCACHE_BASEDIR="$PWD"
+          export KBUILD_BUILD_USER="kaell"
+          export KBUILD_BUILD_HOST="github-actions"
+          ccache -z || true
+
+          MAKE_ARGS=(ARCH=arm64 LLVM=1 LLVM_IAS=1 O=out
+            CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
+            CC="ccache clang")
+
+          make "${MAKE_ARGS[@]}" ${{ inputs.defconfig }}
+
+          # LTO
+          case "${{ inputs.lto_mode }}" in
+            keep)
+              echo "LTO: ikut defconfig"
+              ;;
+            thin)
+              scripts/config --file out/.config -d LTO_NONE -d LTO_CLANG_FULL -e LTO_CLANG_THIN
+              ;;
+            full)
+              scripts/config --file out/.config -d LTO_NONE -d LTO_CLANG_THIN -e LTO_CLANG_FULL
+              ;;
+            none)
+              scripts/config --file out/.config -e LTO_NONE -d LTO_CLANG_THIN -d LTO_CLANG_FULL
+              ;;
+          esac
+
+          # MGLRU (sudah di-merge dari Arkael mglru-5.10)
+          scripts/config --file out/.config -e LRU_GEN -e LRU_GEN_ENABLED -d LRU_GEN_STATS
+
+          # Governor Kaelltzyy (built-in, bukan module)
+          scripts/config --file out/.config -e CPU_FREQ_GOV_KAELLTZYY
+          if [ "${{ inputs.kaelltzyy_default }}" = "true" ]; then
+            scripts/config --file out/.config -d CPU_FREQ_DEFAULT_GOV_SCHEDUTIL -e CPU_FREQ_DEFAULT_GOV_KAELLTZYY
+          fi
+
+          # ZRAM + lz4 built-in (=y) supaya tidak butuh module
+          scripts/config --file out/.config \
+            -e ZRAM -e CRYPTO_LZ4 -e CRYPTO_LZ4HC -e LZ4_COMPRESS -e LZ4_DECOMPRESS \
+            -d ZRAM_DEF_COMP_LZORLE -d ZRAM_DEF_COMP_LZO -d ZRAM_DEF_COMP_ZSTD \
+            -d ZRAM_DEF_COMP_LZ4HC -d ZRAM_DEF_COMP_842 \
+            -e ZRAM_DEF_COMP_LZ4
+          scripts/config --file out/.config -e COMPACTION
+
+          # Timer frequency 1000 Hz
+          scripts/config --file out/.config -d HZ_100 -d HZ_250 -d HZ_300 -e HZ_1000 --set-val HZ 1000
+
+          # Uclamp (boost task game dari user-space)
+          scripts/config --file out/.config -e UCLAMP_TASK -e UCLAMP_TASK_GROUP
+
+          # CPUIdle governor TEO (menu rating 20 > teo 19, jadi menu harus dimatikan)
+          if [ "${{ inputs.teo_idle }}" = "true" ]; then
+            if grep -q "config CPU_IDLE_GOV_TEO" drivers/cpuidle/Kconfig; then
+              scripts/config --file out/.config -e CPU_IDLE -e CPU_IDLE_GOV_TEO -d CPU_IDLE_GOV_MENU -d CPU_IDLE_GOV_LADDER
+            else
+              echo "::warning::CPU_IDLE_GOV_TEO tidak ada di source, dilewati"
+            fi
+          fi
+
+          # Matikan power efficient workqueue
+          scripts/config --file out/.config -d WQ_POWER_EFFICIENT_DEFAULT
+
+          # RCU priority boost (butuh RCU_EXPERT)
+          scripts/config --file out/.config -e RCU_EXPERT -e RCU_BOOST --set-val RCU_BOOST_DELAY 500
+
+          # Optimasi -O3 (kalau symbol ada di source; KCFLAGS di bawah jadi fallback)
+          if grep -q "CC_OPTIMIZE_FOR_PERFORMANCE_O3" init/Kconfig; then
+            scripts/config --file out/.config -d CC_OPTIMIZE_FOR_PERFORMANCE -e CC_OPTIMIZE_FOR_PERFORMANCE_O3
+          fi
+
+          # ===== Tuning gaming brutal (semua built-in, tanpa module) =====
+          if [ "${{ inputs.brutal_tuning }}" = "true" ]; then
+            # TCP BBR (v3 dari source) jadi default: ping game lebih stabil
+            scripts/config --file out/.config -e TCP_CONG_ADVANCED -e TCP_CONG_BBR \
+              -d DEFAULT_CUBIC -d DEFAULT_RENO -e DEFAULT_BBR --set-str DEFAULT_TCP_CONG "bbr"
+
+            # Qdisc default fq: pacing rapi berpasangan dengan BBR
+            scripts/config --file out/.config -e NET_SCH_FQ \
+              -d DEFAULT_PFIFO_FAST -d DEFAULT_FQ_CODEL -d DEFAULT_SFQ -e DEFAULT_FQ \
+              --set-str DEFAULT_NET_SCH "fq"
+
+            # Loglevel console kecil: printk tidak makan CPU
+            scripts/config --file out/.config --set-val CONSOLE_LOGLEVEL_DEFAULT 4
+
+            # BORE scheduler aktif kalau symbol-nya ada di source
+            if grep -rq "config SCHED_BORE" init/Kconfig kernel/sched/Kconfig 2>/dev/null; then
+              scripts/config --file out/.config -e SCHED_BORE
+            fi
+
+            # Memori: matikan zeroing halaman tiap alloc/free + tracking zram (overhead tanpa guna di HP)
+            scripts/config --file out/.config -d INIT_ON_ALLOC_DEFAULT_ON -d INIT_ON_FREE_DEFAULT_ON -d ZRAM_MEMORY_TRACKING
+
+            # Statistik zsmalloc (debug) off + mitigasi Spectre-BHB off (overhead tiap syscall di core A76)
+            scripts/config --file out/.config -d ZSMALLOC_STAT -d MITIGATE_SPECTRE_BRANCH_HISTORY
+
+            # Preempt penuh untuk latensi input/frame terendah
+            scripts/config --file out/.config -d PREEMPT_NONE -d PREEMPT_VOLUNTARY -e PREEMPT
+          fi
+
+          # KSM dan WBT off
+          if [ "${{ inputs.ksm_wbt_off }}" = "true" ]; then
+            scripts/config --file out/.config -d KSM -d BLK_WBT -d BLK_WBT_MQ
+          fi
+
+          # RPS/XPS (biasanya sudah aktif di GKI; ini memastikan saja)
+          if [ "${{ inputs.net_tweak }}" = "true" ]; then
+            scripts/config --file out/.config -e RPS -e XPS
+          fi
+
+          # KernelSU-Next (hook pakai kprobe)
+          if [ "${{ inputs.ksu_enable }}" = "true" ]; then
+            scripts/config --file out/.config -e KSU -e KPROBES -e KPROBE_EVENTS
+          fi
+
+          # Nama kernel
+          scripts/config --file out/.config --set-str LOCALVERSION "-${KERNEL_LOCALVERSION}"
+          scripts/config --file out/.config -d LOCALVERSION_AUTO
+
+          make "${MAKE_ARGS[@]}" olddefconfig
+          EXTRA_CFLAGS="-O3 -Wno-error"
+          if [ "${{ inputs.idle_limit }}" = "true" ]; then
+            EXTRA_CFLAGS="$EXTRA_CFLAGS -DKAELLTZYY_IDLE_LIMIT"
+          fi
+          if [ "${{ inputs.polly }}" = "true" ]; then
+            POLLY="-mllvm -polly -mllvm -polly-run-dce -mllvm -polly-ast-use-context -mllvm -polly-detect-keep-going"
+            if echo 'int x;' | clang $POLLY -x c -c - -o /dev/null 2>/dev/null; then
+              EXTRA_CFLAGS="$EXTRA_CFLAGS $POLLY"; echo "Polly: aktif"
+            else
+              echo "::warning::clang ini tidak support Polly, dilewati"
+            fi
+          fi
+          echo "KCFLAGS: $EXTRA_CFLAGS"
+          make "${MAKE_ARGS[@]}" KCFLAGS="$EXTRA_CFLAGS" -j"$(nproc --all)" Image 2>&1 | tee build.log
+
+          ccache -s || true
+          test -f out/arch/arm64/boot/Image || { echo "Build gagal: Image tidak ada"; exit 1; }
+
+      - name: Cek hasil build
+        run: |
+          ls -lh out/arch/arm64/boot/Image
+          strings out/arch/arm64/boot/Image | grep -m1 "Linux version" || true
+          grep -E '^CONFIG_(HZ|PREEMPT|INIT_ON|ZSMALLOC|MITIGATE_SPECTRE|SCHED_DEBUG|SCHEDSTATS|SCHED_BORE|UCLAMP|CC_OPTIMIZE|LOCALVERSION|LTO_CLANG|CFI_CLANG|MODVERSIONS|KSU|KPROBES|WQ_POWER_EFFICIENT|RCU_BOOST|RCU_EXPERT|ZRAM|CRYPTO_LZ4|TCP_CONG_BBR|DEFAULT_TCP_CONG|DEFAULT_BBR|DEFAULT_NET_SCH|DEFAULT_FQ|NET_SCH_FQ|CONSOLE_LOGLEVEL_DEFAULT|CPU_FREQ_GOV_KAELLTZYY|CPU_FREQ_DEFAULT_GOV|LRU_GEN|CPU_IDLE_GOV|KSM|BLK_WBT|RPS|XPS|PAGE_OWNER|DEBUG_LIST|HARDENED_USERCOPY)' out/.config || true
+          cp out/.config kaelltzyy.config
+
+      - name: Package AnyKernel3
+        run: |
+          git clone --depth=1 "$ANYKERNEL_REPO" ak3
+          rm -rf ak3/.git ak3/README.md
+          cp out/arch/arm64/boot/Image ak3/Image
+          DATE=$(date +%Y%m%d-%H%M)
+          echo "ZIP_NAME=${KERNEL_NAME}-${DATE}" >> "$GITHUB_ENV"
+          # anykernel.sh sama seperti workflow lama yang berhasil boot:
+          # tanpa cek device, hanya ganti kernel (split_boot + flash_boot, ramdisk tidak dibongkar)
+          cat > ak3/anykernel.sh <<'AKEOF'
+          ### AnyKernel3 - Izanami-Experimental GKI 5.10 (tanpa cek device, kernel saja)
+          properties() { '
+          kernel.string=Izanami-Experimental
+          do.devicecheck=0
+          do.modules=0
+          do.systemless=0
+          do.cleanup=1
+          do.cleanuponabort=0
+          supported.versions=
+          supported.patchlevels=
+          supported.vendorpatchlevels=
+          '; }
+
+          boot_attributes() {
+          set_perm_recursive 0 0 755 644 $RAMDISK/*;
+          set_perm_recursive 0 0 750 750 $RAMDISK/init* $RAMDISK/sbin;
+          }
+
+          BLOCK=boot;
+          IS_SLOT_DEVICE=auto;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
+
+          . tools/ak3-core.sh;
+
+          split_boot;
+          flash_boot;
+          AKEOF
+          cd ak3
+          zip -r9 "../${KERNEL_NAME}-${DATE}.zip" . -x "*.git*"
+
+      - name: Upload zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIP_NAME }}
+          path: ${{ env.ZIP_NAME }}.zip
+
+      - name: Upload log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: |
+            build.log
+            kaelltzyy.config
