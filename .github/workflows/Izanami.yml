@@ -10,7 +10,7 @@ on:
       source_ref:
         description: "Branch source kernel"
         required: true
-        default: "experimental"
+        default: "test"
       defconfig:
         description: "Defconfig (isi sesuai source, mis. gki_defconfig)"
         required: true
