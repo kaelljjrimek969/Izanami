@@ -64,8 +64,8 @@ on:
         description: "Optimasi compiler untuk A55/A76 (-mcpu=cortex-a55). Matikan kalau bootloop"
         type: boolean
         default: true
-      thermal_relax:
-        description: "Batasi kedalaman throttle cpufreq cooling (suhu bisa lebih tinggi). Matikan kalau HP terlalu panas"
+      extra_tune:
+        description: "Tuning tambahan aman (backlog jaringan, SLUB cpu partial, NAPI weight). Matikan kalau bootloop untuk bisect"
         type: boolean
         default: true
 
@@ -484,26 +484,27 @@ jobs:
           PY
           git diff -U0 kernel/sched/core.c | grep -E '^[+-][^+-]' || true
 
-      - name: Relax thermal cpufreq cooling
-        if: ${{ inputs.thermal_relax }}
+      - name: Tuning tambahan (jaringan + softirq)
+        if: ${{ inputs.extra_tune }}
         run: |
           python3 - <<'PY'
           import re
-          p = "drivers/thermal/cpufreq_cooling.c"
-          try:
-              s = open(p).read()
-          except FileNotFoundError:
-              print("::warning::thermal_relax: file tidak ada (dilewati)"); raise SystemExit
-          pat = r"(\tif \(WARN_ON\(state > cpufreq_cdev->max_level\)\)\n\t\treturn -EINVAL;\n)"
-          add = ("\n\t/* Kaelltzyy: throttle cooling maksimal 1/3 dari level */\n"
-                 "\tstate = min_t(unsigned long, state, cpufreq_cdev->max_level / 3);\n")
-          n, k = re.subn(pat, lambda m: m.group(1) + add, s, count=1)
-          if k == 0:
-              print("::warning::thermal_relax: pola tidak ketemu (dilewati)")
-          else:
-              open(p, "w").write(n); print("OK thermal_relax")
+          def patch(path, pattern, repl, label):
+              try:
+                  s = open(path).read()
+              except FileNotFoundError:
+                  print(f"::warning::{label}: {path} tidak ada"); return
+              n, k = re.subn(pattern, repl, s)
+              if k == 0:
+                  print(f"::warning::{label}: pola tidak ketemu (dilewati, tidak fatal)"); return
+              open(path, "w").write(n); print(f"OK {label} ({k}x)")
+
+          # Antrian backlog paket per-CPU 1000 -> 3000: burst UDP game tidak mudah drop
+          patch("net/core/dev.c", r"(int\s+netdev_max_backlog\s+__read_mostly\s*=\s*)1000;", r"\g<1>3000;", "netdev_max_backlog_3000")
+          # Bobot NAPI/backlog 64 -> 128: lebih banyak paket diproses per putaran softirq
+          patch("net/core/dev.c", r"(int\s+weight_p\s+__read_mostly\s*=\s*)64;", r"\g<1>128;", "weight_p_128")
           PY
-          git diff -U0 drivers/thermal/ | grep -E '^[+-][^+-]' || true
+          git diff -U0 net/core/dev.c | grep -E '^[+-][^+-]' || true
 
       - name: Info versi kernel
         run: |
@@ -619,10 +620,11 @@ jobs:
             # Statistik zsmalloc (debug) off + mitigasi Spectre-BHB off (overhead tiap syscall di core A76)
             scripts/config --file out/.config -d ZSMALLOC_STAT -d MITIGATE_SPECTRE_BRANCH_HISTORY
 
-            # Matikan overhead debug (tidak mengubah struct yang dipakai modul vendor)
+            # Matikan overhead debug yang aman untuk modul vendor
             # CPU_FREQ_STAT sengaja TIDAK dimatikan: dipakai Android untuk battery stats
+            # DEBUG_LIST sengaja TIDAK dimatikan: modul vendor GKI bisa memanggil __list_add_valid
             scripts/config --file out/.config \
-              -d PAGE_OWNER -d DEBUG_LIST -d SLUB_DEBUG_ON -d DEBUG_PAGEALLOC \
+              -d PAGE_OWNER -d SLUB_DEBUG_ON -d DEBUG_PAGEALLOC \
               -d PM_ADVANCED_DEBUG -d PM_DEBUG
 
             # Preempt penuh untuk latensi input/frame terendah
@@ -637,6 +639,11 @@ jobs:
           # RPS/XPS (biasanya sudah aktif di GKI; ini memastikan saja)
           if [ "${{ inputs.net_tweak }}" = "true" ]; then
             scripts/config --file out/.config -e RPS -e XPS
+          fi
+
+          # SLUB per-CPU partial list: alokasi objek kernel lebih cepat (kurangi lock contention)
+          if [ "${{ inputs.extra_tune }}" = "true" ]; then
+            scripts/config --file out/.config -e SLUB_CPU_PARTIAL
           fi
 
           # KernelSU-Next (hook pakai kprobe)
