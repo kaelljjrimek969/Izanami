@@ -151,6 +151,18 @@ jobs:
           #include <linux/module.h>
           #include <linux/mutex.h>
           #include <linux/pm_qos.h>
+          #include <linux/swap.h>
+          #include <linux/writeback.h>
+          #include <linux/fs.h>
+
+          #ifdef KAELLTZYY_VM_GAME
+          /* Tunable VM sementara saat game mode (dikembalikan saat governor diganti) */
+          #define KAELLTZYY_SWAPPINESS		10
+          #define KAELLTZYY_VFS_PRESSURE		30
+          #define KAELLTZYY_DIRTY_RATIO		20
+          #define KAELLTZYY_DIRTY_BG_RATIO	10
+          static int saved_swappiness, saved_vfs_pressure, saved_dirty_ratio, saved_dirty_bg_ratio;
+          #endif
 
           /* Tunable scheduler (non-static di kernel/sched/fair.c) */
           extern unsigned int sysctl_sched_latency;
@@ -191,6 +203,16 @@ jobs:
               saved_nr_migrate = sysctl_sched_nr_migrate;
               sysctl_sched_nr_migrate = KAELLTZYY_SCHED_NR_MIGRATE;
           #endif
+          #ifdef KAELLTZYY_VM_GAME
+              saved_swappiness = vm_swappiness;
+              saved_vfs_pressure = sysctl_vfs_cache_pressure;
+              saved_dirty_ratio = vm_dirty_ratio;
+              saved_dirty_bg_ratio = dirty_background_ratio;
+              vm_swappiness = KAELLTZYY_SWAPPINESS;
+              sysctl_vfs_cache_pressure = KAELLTZYY_VFS_PRESSURE;
+              vm_dirty_ratio = KAELLTZYY_DIRTY_RATIO;
+              dirty_background_ratio = KAELLTZYY_DIRTY_BG_RATIO;
+          #endif
           #ifdef KAELLTZYY_IDLE_LIMIT
               cpu_latency_qos_add_request(&kaelltzyy_qos, KAELLTZYY_IDLE_LATENCY_US);
           #endif
@@ -204,6 +226,12 @@ jobs:
               sysctl_sched_wakeup_granularity = saved_wakeup_gran;
           #ifdef KAELLTZYY_NR_MIGRATE
               sysctl_sched_nr_migrate = saved_nr_migrate;
+          #endif
+          #ifdef KAELLTZYY_VM_GAME
+              vm_swappiness = saved_swappiness;
+              sysctl_vfs_cache_pressure = saved_vfs_pressure;
+              vm_dirty_ratio = saved_dirty_ratio;
+              dirty_background_ratio = saved_dirty_bg_ratio;
           #endif
           #ifdef KAELLTZYY_IDLE_LIMIT
               if (cpu_latency_qos_request_active(&kaelltzyy_qos))
@@ -337,9 +365,16 @@ jobs:
                 r'str[l]?cpy\(zram->compressor,\s*compressor(?:,\s*sizeof\([^)]*\))?\);',
                 'strlcpy(zram->compressor, zcomp_available_algorithm("lz4") ? "lz4" : compressor, sizeof(zram->compressor));',
                 "zram_force_lz4")
+          # ZRAM default: di 5.10 default_compressor di-hardcode "lzo-rle" (Kconfig ZRAM_DEF_COMP_* baru ada
+          # di kernel yang lebih baru, jadi -e ZRAM_DEF_COMP_LZ4 tidak berefek). Ganti langsung di source.
+          patch("drivers/block/zram/zram_drv.c",
+                r'(static const char \*default_compressor\s*=\s*)(?:"[^"]*"|CONFIG_ZRAM_DEF_COMP);',
+                r'\g<1>"lz4";', "zram_default_lz4")
           # Page cluster 0: tanpa swap readahead (percuma di zram)
           patch("mm/swap.c", r"page_cluster = \d+;", "page_cluster = 0;", "page_cluster", count=0)
           PY
+          echo "--- zram compressor di source ---"
+          grep -n "default_compressor\|zram->compressor" drivers/block/zram/zram_drv.c || true
 
       - name: Tuning gaming brutal (source scheduler)
         if: ${{ inputs.brutal_tuning }}
@@ -503,8 +538,10 @@ jobs:
           patch("net/core/dev.c", r"(int\s+netdev_max_backlog\s+__read_mostly\s*=\s*)1000;", r"\g<1>3000;", "netdev_max_backlog_3000")
           # Bobot NAPI/backlog 64 -> 128: lebih banyak paket diproses per putaran softirq
           patch("net/core/dev.c", r"(int\s+weight_p\s+__read_mostly\s*=\s*)64;", r"\g<1>128;", "weight_p_128")
+          # Timer slack default 50us -> 20us: latensi bangun thread sedikit lebih rapat
+          patch("init/init_task.c", r"(\.timer_slack_ns\s*=\s*)50000,", r"\g<1>20000,", "timer_slack_20us")
           PY
-          git diff -U0 net/core/dev.c | grep -E '^[+-][^+-]' || true
+          git diff -U0 net/core/dev.c init/init_task.c | grep -E '^[+-][^+-]' || true
 
       - name: Info versi kernel
         run: |
@@ -665,6 +702,9 @@ jobs:
             echo "nr_migrate game mode: aktif"
           else
             echo "nr_migrate game mode: dilewati"
+          fi
+          if [ "${{ inputs.extra_tune }}" = "true" ]; then
+            EXTRA_CFLAGS="$EXTRA_CFLAGS -DKAELLTZYY_VM_GAME"
           fi
           if [ "${{ inputs.cpu_tune }}" = "true" ]; then
             EXTRA_CFLAGS="$EXTRA_CFLAGS -mcpu=cortex-a55"
