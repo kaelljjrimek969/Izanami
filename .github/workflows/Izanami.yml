@@ -25,20 +25,7 @@ on:
           - full
           - none
       ksu_enable:
-        description: "Integrasi root (KernelSU)"
-        type: boolean
-        default: true
-      ksu_variant:
-        description: "Varian root. resukisu (default) = ReSukiSU/BakaSU, dukung multi-manager dalam 1 kernel. Lainnya: next, kowsu, official"
-        type: choice
-        default: "resukisu"
-        options:
-          - resukisu
-          - next
-          - kowsu
-          - official
-      ksu_multi_manager:
-        description: "Multi-manager: 1 kernel bisa dikelola beberapa aplikasi manager (KernelSU/Next/KowSU/ReSukiSU/SukiSU/RKSU/MKSU) tanpa build ulang. Aktif otomatis hanya kalau varian punya opsinya"
+        description: "Integrasi root (ReSukiSU, multi-manager: 1 kernel untuk banyak manager)"
         type: boolean
         default: true
       ksu_ref_mode:
@@ -98,30 +85,16 @@ env:
   # Nama yang tampil di HP (uname -r)
   KERNEL_LOCALVERSION: Izanami-Experimental
   ARCH: arm64
-  # Versi root ditentukan input ksu_ref_mode:
-  #   branch = pakai HEAD branch utama (commit terbaru) -> nilai *_HEAD di bawah
+  # Root: ReSukiSU (repo sekarang bernama Baka-SU/BakaSU, nama lama otomatis di-redirect GitHub)
+  # Multi-manager: 1 kernel bisa dikelola KernelSU / KernelSU-Next / KowSU / ReSukiSU / SukiSU / RKSU / MKSU
+  # Versi ditentukan input ksu_ref_mode:
+  #   branch = HEAD branch utama (commit terbaru) -> RESUKISU_HEAD
   #   tag    = rilis bertag terbaru (REF kosong, setup.sh memilih tag terbaru)
-  # *_REF diisi manual = menimpa keduanya (tag/branch/commit tertentu, mis. kalau versi terbaru gagal build)
-  # KernelSU-Next (branch utama upstream = dev)
-  KSU_REPO: KernelSU-Next/KernelSU-Next
-  KSU_BRANCH: dev
-  KSU_HEAD: dev
-  KSU_REF: ""
-  # ReSukiSU (multi-manager). Repo ini sekarang bernama Baka-SU/BakaSU, nama lama otomatis di-redirect GitHub
+  # RESUKISU_REF diisi manual = menimpa keduanya (tag/branch/commit tertentu, mis. kalau versi terbaru gagal build)
   RESUKISU_REPO: ReSukiSU/ReSukiSU
   RESUKISU_BRANCH: main
   RESUKISU_HEAD: main
   RESUKISU_REF: ""
-  # KernelSU-KoWSU (fork KOWX712, branch utama = master)
-  KOWSU_REPO: deepongi-labs/KernelSU-KoWSU
-  KOWSU_BRANCH: master
-  KOWSU_HEAD: master
-  KOWSU_REF: ""
-  # KernelSU resmi
-  OFFICIAL_KSU_REPO: tiann/KernelSU
-  OFFICIAL_KSU_BRANCH: main
-  OFFICIAL_KSU_HEAD: main
-  OFFICIAL_KSU_REF: ""
   ANYKERNEL_REPO: https://github.com/osm0sis/AnyKernel3
   TZ: Asia/Jakarta
 
@@ -175,47 +148,21 @@ jobs:
           echo "$HOME/neutron/bin" >> "$GITHUB_PATH"
           "$HOME/neutron/bin/clang" --version | head -n1
 
-      - name: Integrasi KernelSU (next / resukisu / kowsu / official)
+      - name: Integrasi ReSukiSU (multi-manager)
         if: ${{ inputs.ksu_enable }}
         run: |
           test -d drivers || { echo "Bukan di root source kernel: $(pwd)"; ls -la; exit 1; }
           # REF: override manual > (mode branch ? HEAD branch utama : kosong = tag terbaru)
-          pick_ref() {
-            if [ -n "$1" ]; then echo "$1"
-            elif [ "${{ inputs.ksu_ref_mode }}" = "branch" ]; then echo "$2"
-            else echo ""; fi
-          }
-          case "${{ inputs.ksu_variant }}" in
-            resukisu)
-              echo "Varian: ReSukiSU (multi-manager)"
-              REF=$(pick_ref "$RESUKISU_REF" "$RESUKISU_HEAD")
-              echo "Ref: '${REF:-tag terbaru}'"
-              curl -fLSs "https://raw.githubusercontent.com/${RESUKISU_REPO}/${RESUKISU_BRANCH}/kernel/setup.sh" | bash -s ${REF}
-              ;;
-            kowsu)
-              echo "Varian: KernelSU-KoWSU (deepongi-labs)"
-              REF=$(pick_ref "$KOWSU_REF" "$KOWSU_HEAD")
-              echo "Ref: '${REF:-tag terbaru}'"
-              curl -fLSs "https://raw.githubusercontent.com/${KOWSU_REPO}/${KOWSU_BRANCH}/kernel/setup.sh" | bash -s ${REF}
-              ;;
-            official)
-              echo "Varian: KernelSU resmi (tiann)"
-              REF=$(pick_ref "$OFFICIAL_KSU_REF" "$OFFICIAL_KSU_HEAD")
-              echo "Ref: '${REF:-tag terbaru}'"
-              curl -fLSs "https://raw.githubusercontent.com/${OFFICIAL_KSU_REPO}/${OFFICIAL_KSU_BRANCH}/kernel/setup.sh" | bash -s ${REF}
-              ;;
-            *)
-              echo "Varian: KernelSU-Next"
-              REF=$(pick_ref "$KSU_REF" "$KSU_HEAD")
-              echo "Ref: '${REF:-tag terbaru}'"
-              curl -fLSs "https://raw.githubusercontent.com/${KSU_REPO}/${KSU_BRANCH}/kernel/setup.sh" | bash -s ${REF}
-              ;;
-          esac
+          if [ -n "$RESUKISU_REF" ]; then REF="$RESUKISU_REF"
+          elif [ "${{ inputs.ksu_ref_mode }}" = "branch" ]; then REF="$RESUKISU_HEAD"
+          else REF=""; fi
+          echo "Ref: '${REF:-tag terbaru}'"
+          curl -fLSs "https://raw.githubusercontent.com/${RESUKISU_REPO}/${RESUKISU_BRANCH}/kernel/setup.sh" | bash -s ${REF}
           # Pastikan setup.sh benar-benar memasang driver (setup.sh yang gagal bisa diam-diam tidak berbuat apa-apa)
-          test -e drivers/kernelsu || { echo "::error::drivers/kernelsu tidak ada: integrasi varian '${{ inputs.ksu_variant }}' gagal (cek repo/branch, atau fork ini tidak mendukung built-in)"; exit 1; }
+          test -e drivers/kernelsu || { echo "::error::drivers/kernelsu tidak ada: integrasi ReSukiSU gagal (cek repo/branch/ref)"; exit 1; }
           # Cetak versi yang benar-benar terpasang
           KSU_ROOT="$(dirname "$(readlink -f drivers/kernelsu)")"
-          echo "--- versi KernelSU yang terpasang ---"
+          echo "--- versi ReSukiSU yang terpasang ---"
           git -C "$KSU_ROOT" remote get-url origin 2>/dev/null || true
           git -C "$KSU_ROOT" describe --tags --always 2>/dev/null || true
           git -C "$KSU_ROOT" log -1 --format='%h %ad %s' --date=short 2>/dev/null || true
@@ -811,19 +758,16 @@ jobs:
             scripts/config --file out/.config -e SLUB_CPU_PARTIAL
           fi
 
-          # KernelSU (next atau resukisu, hook pakai kprobe)
+          # ReSukiSU (hook pakai kprobe) + multi-manager
           if [ "${{ inputs.ksu_enable }}" = "true" ]; then
-            echo "KSU varian: ${{ inputs.ksu_variant }}"
-            # Multi-manager: kernel menerima tanda tangan beberapa manager sekaligus (tanpa build ulang saat ganti manager)
-            if [ "${{ inputs.ksu_multi_manager }}" = "true" ]; then
-              if grep -rq "KSU_MULTI_MANAGER_SUPPORT" drivers/kernelsu/ 2>/dev/null; then
-                scripts/config --file out/.config -e KSU_MULTI_MANAGER_SUPPORT
-                echo "KSU multi-manager: AKTIF"
-              else
-                echo "::warning::KSU_MULTI_MANAGER_SUPPORT tidak ada di varian ${{ inputs.ksu_variant }}; multi-manager tidak aktif (coba varian resukisu)"
-              fi
-            fi
             scripts/config --file out/.config -e KSU -e KPROBES -e KPROBE_EVENTS
+            # Multi-manager: kernel menerima tanda tangan banyak manager sekaligus (ganti manager tanpa build ulang)
+            if grep -rq "KSU_MULTI_MANAGER_SUPPORT" drivers/kernelsu/ 2>/dev/null; then
+              scripts/config --file out/.config -e KSU_MULTI_MANAGER_SUPPORT
+              echo "KSU multi-manager: AKTIF"
+            else
+              echo "::warning::KSU_MULTI_MANAGER_SUPPORT tidak ditemukan di source ReSukiSU; multi-manager tidak aktif (coba ksu_ref_mode lain atau isi RESUKISU_REF)"
+            fi
           fi
 
           # Nama kernel
