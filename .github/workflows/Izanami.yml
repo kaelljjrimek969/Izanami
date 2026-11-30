@@ -68,6 +68,10 @@ on:
         description: "Tuning tambahan aman (backlog jaringan, SLUB cpu partial, NAPI weight). Matikan kalau bootloop untuk bisect"
         type: boolean
         default: true
+      deep_tune:
+        description: "Tuning lanjutan: scheduler (NEXT_BUDDY, load balance), memori (extfrag), I/O (mq-deadline), jaringan (NAPI budget). Matikan untuk bisect"
+        type: boolean
+        default: true
 
 env:
   KERNEL_NAME: Izanami-Experimental
@@ -542,6 +546,50 @@ jobs:
           patch("init/init_task.c", r"(\.timer_slack_ns\s*=\s*)50000,", r"\g<1>20000,", "timer_slack_20us")
           PY
           git diff -U0 net/core/dev.c init/init_task.c | grep -E '^[+-][^+-]' || true
+
+      - name: Tuning lanjutan (scheduler, memori, I/O, jaringan)
+        if: ${{ inputs.deep_tune }}
+        run: |
+          python3 - <<'PY'
+          import re
+          def patch(paths, pattern, repl, label):
+              if isinstance(paths, str):
+                  paths = [paths]
+              done = False
+              for path in paths:
+                  try:
+                      s = open(path).read()
+                  except FileNotFoundError:
+                      continue
+                  n, k = re.subn(pattern, repl, s)
+                  if k:
+                      open(path, "w").write(n)
+                      print(f"OK {label} ({path}, {k}x)")
+                      done = True
+              if not done:
+                  print(f"::warning::{label}: pola tidak ketemu (dilewati, tidak fatal)")
+
+          # ===== Scheduler =====
+          # NEXT_BUDDY: task yang baru dibangunkan diprioritaskan jalan berikutnya (cache masih hangat, input/frame lebih sigap)
+          patch("kernel/sched/features.h", r"SCHED_FEAT\(NEXT_BUDDY,\s*false\)", "SCHED_FEAT(NEXT_BUDDY, true)", "sched_next_buddy")
+          # Load balance lebih cepat bereaksi: ambang imbalance 125 -> 115 (default) dan 117 -> 110 (cluster berbagi cache)
+          patch("kernel/sched/topology.c", r"(\.imbalance_pct\s*=\s*)125,", r"\g<1>115,", "imbalance_pct_115")
+          patch("kernel/sched/topology.c", r"(\.imbalance_pct\s*=\s*)117,", r"\g<1>110,", "imbalance_pct_110")
+
+          # ===== Memori =====
+          # extfrag threshold 500 -> 750: kompaksi untuk alokasi besar lebih jarang (kurangi stall saat game)
+          patch(["mm/vmstat.c", "mm/compaction.c"], r"(int\s+sysctl_extfrag_threshold\s*=\s*)500;", r"\g<1>750;", "extfrag_threshold_750")
+
+          # ===== I/O storage (berlaku kalau I/O scheduler yang dipakai mq-deadline) =====
+          # Baca diprioritaskan: loading asset game tidak tertahan tulisan
+          patch("block/mq-deadline.c", r"(writes_starved\s*=\s*)2;", r"\g<1>4;", "deadline_writes_starved_4")
+          patch("block/mq-deadline.c", r"(read_expire\s*=\s*)HZ\s*/\s*2;", r"\g<1>HZ / 4;", "deadline_read_expire_250ms")
+
+          # ===== Jaringan =====
+          # Waktu maksimum softirq jaringan per putaran 2ms -> 4ms (UDP burst game lebih jarang tertunda)
+          patch("net/core/dev.c", r"(unsigned\s+int\s+__read_mostly\s+netdev_budget_usecs\s*=\s*)2\s*\*\s*USEC_PER_SEC\s*/\s*HZ;", r"\g<1>4 * USEC_PER_SEC / HZ;", "netdev_budget_usecs_x2")
+          PY
+          git diff -U0 kernel/sched/features.h kernel/sched/topology.c mm/vmstat.c mm/compaction.c block/mq-deadline.c net/core/dev.c | grep -E '^[+-][^+-]' || true
 
       - name: Info versi kernel
         run: |
