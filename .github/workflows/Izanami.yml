@@ -25,7 +25,7 @@ on:
           - full
           - none
       ksu_enable:
-        description: "Integrasi root (ReSukiSU/BakaSU, multi-manager: manager BakaSU, KernelSU resmi, KowSU)"
+        description: "Integrasi root (SukiSU-Ultra, multi-manager: KernelSU Next dan KowSU)"
         type: boolean
         default: true
       ksu_ref_mode:
@@ -56,7 +56,95 @@ on:
         type: boolean
         default: true
       uclamp_top_app:
-        description: "Uclamp min default 128 untuk cgroup top-app (dilewati dengan warning kalau pola tidak cocok)"
+        description: "Uclamp min default 512 untuk cgroup top-app (dilewati dengan warning kalau pola tidak cocok)"
+        type: boolean
+        default: true
+      uclamp_level:
+        description: "Nilai uclamp.min top-app (512=moderat, 700=agresif, 1024=maksimal: task top-app selalu lihat performa tertinggi)"
+        type: choice
+        default: "700"
+        options:
+          - "512"
+          - "700"
+          - "1024"
+      energy_model_force:
+        description: "Pastikan ENERGY_MODEL aktif agar EAS benar-benar bekerja (wajib on kalau EAS dipakai)"
+        type: boolean
+        default: true
+      debug_overhead_off:
+        description: "A12 - TIDAK DIPILIH: schedstats/ftrace tetap hidup untuk debug. Nyalakan manual kalau mau performa ekstra"
+        type: boolean
+        default: false
+      mem_boost:
+        description: "A8: extra_free_kbytes 16MB + min_free_kbytes +16MB (kurangi direct reclaim/stutter saat game alokasi besar)"
+        type: boolean
+        default: true
+      zram_writeback:
+        description: "A10: ZRAM writeback (halaman idle ditulis ke storage, RAM lebih longgar buat game besar)"
+        type: boolean
+        default: true
+      bore_tune:
+        description: "A11: BORE lebih brutal - penalti burst turun lebih cepat, thread game cepat balik ke prioritas penuh"
+        type: boolean
+        default: true
+      pcpu_page_boost:
+        description: "A9: Per-CPU page list lebih besar (percpu_pagelist_fraction 8 -> 4): alokasi halaman di core besar lebih cepat"
+        type: boolean
+        default: true
+      schedutil_tune:
+        description: "A5: Schedutil super responsif - rate limit 250us (naik frekuensi hampir instan, boros baterai sedikit)"
+        type: boolean
+        default: true
+      tcp_pacing:
+        description: "A6: TCP pacing ratio dinaikkan - ramp-up koneksi setelah idle lebih cepat (ping balik stabil lebih cepat)"
+        type: boolean
+        default: true
+      printk_quiet:
+        description: "A7: Log kernel senyap (loglevel 3, DYNAMIC_DEBUG off): printk tidak pernah mengganggu jalur game"
+        type: boolean
+        default: true
+      input_boost:
+        description: "A1: Input boost - 300ms setelah sentuh, core dijaga tidak masuk deep idle (respons sentuh lebih nempel)"
+        type: boolean
+        default: true
+      sched_features_tune:
+        description: "A2: GENTLE_FAIR_SLEEPERS off - task yang baru bangun (thread game) langsung prioritas penuh tanpa penalti tidur"
+        type: boolean
+        default: true
+      kswapd_prio:
+        description: "A3: kswapd prioritas lebih tinggi (nice -5): reclaim latar lebih cepat, stutter saat RAM penuh berkurang"
+        type: boolean
+        default: true
+      mglru_tune:
+        description: "A4: MGLRU lru_gen_min_ttl 1000 -> 2000ms, working set game lebih terlindungi dari thrashing"
+        type: boolean
+        default: true
+      binder_boost:
+        description: "C4: Binder buffer - batas mmap per-proses 4MB -> 16MB (IPC game + overlay/discord lebih lega)"
+        type: boolean
+        default: true
+      f2fs_io_tune:
+        description: "C6: F2FS GC lebih malas (min sleep 60s) + readahead 1MB: background I/O minim saat game"
+        type: boolean
+        default: true
+      slub_hardening_off:
+        description: "B2: SLUB freelist hardening/random off - alokasi kernel lebih cepat (tradeoff keamanan)"
+        type: boolean
+        default: true
+      thp_off:
+        description: "B1: Transparent HugePage off - kurangi stall kompaksi halaman besar"
+        type: boolean
+        default: true
+      pac_bti_off:
+        description: "B3: Pointer Authentication (PAC) + BTI off - overhead per-call/function hilang (tradeoff keamanan)"
+        type: boolean
+        default: true
+      mitigations_off:
+        description: "B5: Mitigasi CPU (KPTI dll) off - syscall jauh lebih cepat tapi keamanan turun drastis"
+        type: boolean
+        default: true
+      watchdog_off:
+        description: "B4: Soft/hard lockup detector off - kurangi overhead timer watchdog (hang tidak terdeteksi)"
         type: boolean
         default: true
       ksm_wbt_off:
@@ -65,10 +153,6 @@ on:
         default: true
       net_tweak:
         description: "TCP_NODELAY dipaksa, tcp_rmem/tcp_wmem dinaikkan, RPS/XPS dipastikan aktif"
-        type: boolean
-        default: true
-      cpu_tune:
-        description: "Optimasi compiler untuk A55/A76 (-mcpu=cortex-a55). Matikan kalau bootloop"
         type: boolean
         default: true
       extra_tune:
@@ -85,17 +169,17 @@ env:
   # Nama yang tampil di HP (uname -r)
   KERNEL_LOCALVERSION: Izanami-Experimental
   ARCH: arm64
-  # Root: ReSukiSU, sekarang bernama BakaSU (Baka-SU/BakaSU)
-  # Multi-manager (menurut README BakaSU): 1 kernel bisa dikelola manager BakaSU/ReSukiSU, KernelSU resmi, dan KowSU
-  # Manager BakaSU harus sama versinya dengan kernel (ksud ikut manager)
+  # Root: SukiSU-Ultra (SukiSU-Ultra/SukiSU-Ultra)
+  # Kernel SukiSU-Ultra menerima manager: KernelSU Next (rifsxd/pershoot), KowSU, SukiSU, MKSU, RKSU
+  # (BakaSU & KernelSU resmi sengaja tidak dipakai sesuai permintaan)
   # Versi ditentukan input ksu_ref_mode:
-  #   branch = HEAD branch utama (commit terbaru) -> RESUKISU_HEAD
-  #   tag    = rilis bertag terbaru (REF kosong, setup.sh memilih tag terbaru)
-  # RESUKISU_REF diisi manual = menimpa keduanya (tag/branch/commit tertentu, mis. kalau versi terbaru gagal build)
-  RESUKISU_REPO: Baka-SU/BakaSU
-  RESUKISU_BRANCH: main
-  RESUKISU_HEAD: main
-  RESUKISU_REF: ""
+  #   branch = HEAD branch utama (commit terbaru / paling baru)
+  #   tag    = rilis bertag terbaru (lebih stabil)
+  # SUKISU_REF diisi manual = menimpa keduanya (tag/branch/commit tertentu, mis. kalau versi terbaru gagal build)
+  SUKISU_REPO: SukiSU-Ultra/SukiSU-Ultra
+  SUKISU_BRANCH: main
+  SUKISU_HEAD: main
+  SUKISU_REF: ""
   ANYKERNEL_REPO: https://github.com/osm0sis/AnyKernel3
   TZ: Asia/Jakarta
 
@@ -149,21 +233,21 @@ jobs:
           echo "$HOME/neutron/bin" >> "$GITHUB_PATH"
           "$HOME/neutron/bin/clang" --version | head -n1
 
-      - name: Integrasi ReSukiSU (multi-manager)
+      - name: "Integrasi SukiSU-Ultra (manager KernelSU Next dan KowSU)"
         if: ${{ inputs.ksu_enable }}
         run: |
           test -d drivers || { echo "Bukan di root source kernel: $(pwd)"; ls -la; exit 1; }
-          # REF: override manual > (mode branch ? HEAD branch utama : kosong = tag terbaru)
-          if [ -n "$RESUKISU_REF" ]; then REF="$RESUKISU_REF"
-          elif [ "${{ inputs.ksu_ref_mode }}" = "branch" ]; then REF="$RESUKISU_HEAD"
+          # REF: override manual > (mode branch ? HEAD branch utama : kosong = tag terbaru/stabil)
+          if [ -n "$SUKISU_REF" ]; then REF="$SUKISU_REF"
+          elif [ "${{ inputs.ksu_ref_mode }}" = "branch" ]; then REF="$SUKISU_HEAD"
           else REF=""; fi
-          echo "Ref: '${REF:-tag terbaru}'"
-          curl -fLSs "https://raw.githubusercontent.com/${RESUKISU_REPO}/${RESUKISU_BRANCH}/kernel/setup.sh" | bash -s ${REF}
+          echo "Ref: '${REF:-tag terbaru (stabil)}'"
+          curl -fLSs "https://raw.githubusercontent.com/${SUKISU_REPO}/${SUKISU_BRANCH}/kernel/setup.sh" | bash -s ${REF}
           # Pastikan setup.sh benar-benar memasang driver (setup.sh yang gagal bisa diam-diam tidak berbuat apa-apa)
-          test -e drivers/kernelsu || { echo "::error::drivers/kernelsu tidak ada: integrasi ReSukiSU gagal (cek repo/branch/ref)"; exit 1; }
+          test -e drivers/kernelsu || { echo "::error::drivers/kernelsu tidak ada: integrasi SukiSU-Ultra gagal (cek repo/branch/ref)"; exit 1; }
           # Cetak versi yang benar-benar terpasang
           KSU_ROOT="$(dirname "$(readlink -f drivers/kernelsu)")"
-          echo "--- versi ReSukiSU yang terpasang ---"
+          echo "--- versi SukiSU-Ultra yang terpasang ---"
           git -C "$KSU_ROOT" remote get-url origin 2>/dev/null || true
           git -C "$KSU_ROOT" describe --tags --always 2>/dev/null || true
           git -C "$KSU_ROOT" log -1 --format='%h %ad %s' --date=short 2>/dev/null || true
@@ -351,6 +435,11 @@ jobs:
           grep -n -i kaelltzyy drivers/cpufreq/Kconfig
 
       - name: Default VM + ZRAM
+        env:
+          MEM_BOOST: ${{ inputs.mem_boost }}
+          PCPU_PAGE: ${{ inputs.pcpu_page_boost }}
+          KSWAPD_PRIO: ${{ inputs.kswapd_prio }}
+          MGLRU_TUNE: ${{ inputs.mglru_tune }}
         run: |
           python3 - <<'PY'
           import re
@@ -404,6 +493,25 @@ jobs:
                 r'\g<1>"lz4";', "zram_default_lz4")
           # Page cluster 0: tanpa swap readahead (percuma di zram)
           patch("mm/swap.c", r"page_cluster = \d+;", "page_cluster = 0;", "page_cluster", count=0)
+
+          # === A8: Mem boost ===
+          if os.environ.get("MEM_BOOST") == "true":
+              patch("mm/vmscan.c", r"(int\s+extra_free_kbytes\s*=\s*)\d+;", r"\g<1>16384;", "extra_free_kbytes_16m")
+              patch("mm/page_alloc.c",
+                    r"(new_min_free_kbytes \+= )5120;",
+                    r"\g<1>16384;", "min_free_boost_16m")
+
+          # === A9: Per-CPU page list boost ===
+          if os.environ.get("PCPU_PAGE") == "true":
+              patch("mm/page_alloc.c", r"(int\s+percpu_pagelist_fraction\s*=\s*)8;", r"\g<1>4;", "percpu_pagelist_fraction_4")
+
+          # === A3: kswapd prioritas lebih tinggi ===
+          if os.environ.get("KSWAPD_PRIO") == "true":
+              patch("mm/vmscan.c", r"(set_user_nice\(tsk,\s*)0\);", r"\g<1>-5);", "kswapd_nice_-5")
+
+          # === A4: MGLRU lindungi working set game ===
+          if os.environ.get("MGLRU_TUNE") == "true":
+              patch("mm/vmscan.c", r"(unsigned int lru_gen_min_ttl\s*=\s*)1000;", r"\g<1>2000;", "lru_gen_min_ttl_2000")
           PY
           echo "--- zram compressor di source ---"
           grep -n "default_compressor\|zram->compressor" drivers/block/zram/zram_drv.c || true
@@ -435,8 +543,6 @@ jobs:
           # (lihat cpufreq_kaelltzyy.c), jadi di luar game scheduler tetap normal.
           # Task lebih cepat boleh migrasi antar core
           patch(sched, r"(sysctl_sched_migration_cost\s*=\s*)\d+(?:ULL|UL);", r"\g<1>200000UL;", "sched_migration_cost 0.2ms")
-          # EAS off: scheduler tidak lagi menimbang hemat energi, task game lebih sering ke core besar
-          patch(["kernel/sched/topology.c"], r"(sysctl_sched_energy_aware\s*=\s*)1;", r"\g<1>0;", "eas_off")
           # TCP: jangan reset congestion window setelah koneksi idle (game online, lompat ping)
           patch(["net/ipv4/tcp_ipv4.c"], r"(sysctl_tcp_slow_start_after_idle\s*=\s*)1;", r"\g<1>0;", "tcp_slow_start_after_idle_off")
           # BORE: toleransi burst 22 -> 24 (~4ms -> ~16ms): thread game yang jalan ~1 frame tidak dipenalti prioritasnya
@@ -457,6 +563,11 @@ jobs:
 
       - name: Tuning responsif UI (schedutil)
         if: ${{ inputs.brutal_tuning }}
+        env:
+          BORE_TUNE: ${{ inputs.bore_tune }}
+          TCP_PACING: ${{ inputs.tcp_pacing }}
+          SCHEDUTIL_TUNE: ${{ inputs.schedutil_tune }}
+          SCHED_FEAT_TUNE: ${{ inputs.sched_features_tune }}
         run: |
           python3 - <<'PY'
           import re
@@ -470,11 +581,17 @@ jobs:
                   print(f"::warning::{label}: pola tidak ketemu (dilewati, tidak fatal)"); return
               open(path, "w").write(n); print(f"OK {label} ({k}x)")
 
-          # Rate limit schedutil maksimal 1ms (default bisa 10ms+): respons naik-turun frekuensi lebih cepat
-          patch("kernel/sched/cpufreq_schedutil.c",
-                r"tunables->rate_limit_us\s*=\s*cpufreq_policy_transition_delay_us\(policy\);",
-                "tunables->rate_limit_us = min_t(unsigned int, cpufreq_policy_transition_delay_us(policy), 1000);",
-                "schedutil_rate_limit_1ms")
+          # A5: Rate limit schedutil (250us kalau schedutil_tune, 1ms kalau tidak)
+          if os.environ.get("SCHEDUTIL_TUNE") == "true":
+              patch("kernel/sched/cpufreq_schedutil.c",
+                    r"tunables->rate_limit_us\s*=\s*cpufreq_policy_transition_delay_us\(policy\);",
+                    "tunables->rate_limit_us = 250;",
+                    "schedutil_rate_limit_250us")
+          else:
+              patch("kernel/sched/cpufreq_schedutil.c",
+                    r"tunables->rate_limit_us\s*=\s*cpufreq_policy_transition_delay_us\(policy\);",
+                    "tunables->rate_limit_us = min_t(unsigned int, cpufreq_policy_transition_delay_us(policy), 1000);",
+                    "schedutil_rate_limit_1ms")
           # vmstat worker tiap 1s -> 5s: lebih sedikit wake-up/jitter di tiap core
           patch("mm/vmstat.c", r"(sysctl_stat_interval\s+__read_mostly\s*=\s*)HZ;", r"\g<1>(5 * HZ);", "vmstat_interval_5s")
           # TCP autocorking off: paket kecil (input/chat game via TCP) tidak ditahan menunggu digabung
@@ -501,6 +618,20 @@ jobs:
           patch("kernel/sched/fair.c", r"(unsigned int\s+sysctl_sched_child_runs_first\s+__read_mostly)\s*;", r"\g<1> = 1;", "child_runs_first")
           # Budget softirq jaringan 300 -> 600
           patch("net/core/dev.c", r"(int\s+netdev_budget\s+__read_mostly\s*=\s*)300;", r"\g<1>600;", "netdev_budget_600")
+
+          # === A11: BORE lebih brutal ===
+          if os.environ.get("BORE_TUNE") == "true":
+              patch("kernel/sched/fair.c", r"(sched_burst_penalty_decrement\s*=\s*)\d+;", r"\g<1>64;", "bore_decrement_64")
+              patch("kernel/sched/fair.c", r"(sched_burst_smoothness_short\s*=\s*)[0-9.]+;", r"\g<1>0.1;", "bore_smoothness_short")
+
+          # === A6: TCP pacing lebih agresif ===
+          if os.environ.get("TCP_PACING") == "true":
+              patch("net/ipv4/tcp_output.c", r"(sysctl_tcp_pacing_ss_ratio\s*=\s*)200;", r"\g<1>350;", "tcp_pacing_ss_350")
+              patch("net/ipv4/tcp_output.c", r"(sysctl_tcp_pacing_ca_ratio\s*=\s*)120;", r"\g<1>200;", "tcp_pacing_ca_200")
+
+          # === A2: GENTLE_FAIR_SLEEPERS off ===
+          if os.environ.get("SCHED_FEAT_TUNE") == "true":
+              patch("kernel/sched/features.h", r"SCHED_FEAT\(GENTLE_FAIR_SLEEPERS,\s*true\)", "SCHED_FEAT(GENTLE_FAIR_SLEEPERS, false)", "gentle_fair_sleepers_off")
           PY
           git diff -U0 kernel/sched/cpufreq_schedutil.c mm/vmstat.c net/ipv4/tcp_ipv4.c kernel/sched/fair.c kernel/time/timer.c fs/f2fs/gc.h mm/compaction.c net/core/sock.c net/core/dev.c | grep -E '^[+-][^+-]' || true
 
@@ -533,21 +664,24 @@ jobs:
 
       - name: Uclamp min top-app
         if: ${{ inputs.uclamp_top_app }}
+        env:
+          UCLAMP_LEVEL: ${{ inputs.uclamp_level }}
         run: |
           python3 - <<'PY'
-          import re
+          import re, os
+          lvl = os.environ.get("UCLAMP_LEVEL", "512")
           p = "kernel/sched/core.c"
           s = open(p).read()
           pat = re.compile(r"(static int cpu_cgroup_css_online\(.*?CONFIG_UCLAMP_TASK_GROUP[^\n]*\n.*?)(\tcpu_util_update_eff\(css\);)", re.S)
-          add = ("\t/* Kaelltzyy: uclamp.min default 128 untuk cgroup top-app */\n"
+          add = ("\t/* Kaelltzyy: uclamp.min " + lvl + " untuk cgroup top-app */\n"
                  "\tif (css->cgroup && css->cgroup->kn && css->cgroup->kn->name &&\n"
                  "\t    !strcmp(css->cgroup->kn->name, \"top-app\"))\n"
-                 "\t\tuclamp_se_set(&css_tg(css)->uclamp_req[UCLAMP_MIN], 128, true);\n")
+                 "\t\tuclamp_se_set(&css_tg(css)->uclamp_req[UCLAMP_MIN], " + lvl + ", true);\n")
           n, k = pat.subn(lambda m: m.group(1) + add + m.group(2), s, count=1)
           if k == 0:
               print("::warning::uclamp top-app: pola cpu_cgroup_css_online tidak ketemu (dilewati)")
           else:
-              open(p, "w").write(n); print("OK uclamp top-app min 128")
+              open(p, "w").write(n); print(f"OK uclamp top-app min {lvl}")
           PY
           git diff -U0 kernel/sched/core.c | grep -E '^[+-][^+-]' || true
 
@@ -619,6 +753,79 @@ jobs:
           PY
           git diff -U0 kernel/sched/features.h kernel/sched/topology.c mm/vmstat.c mm/compaction.c block/mq-deadline.c net/core/dev.c | grep -E '^[+-][^+-]' || true
 
+      - name: A1 - Input boost (sentuh = core tetap bangun 300ms)
+        if: ${{ inputs.input_boost }}
+        run: |
+          python3 - <<'PY'
+          p = "drivers/input/input.c"
+          s = open(p).read()
+          if "kaelltzyy_input_boost" in s:
+              print("input boost: sudah terpasang, dilewati")
+          else:
+              anchor = "static void input_handle_event(struct input_dev *dev,"
+              assert anchor in s, "anchor input_handle_event tidak ketemu"
+              helper = (
+                  "#include <linux/pm_qos.h>\n"
+                  "#include <linux/timer.h>\n"
+                  "/* kaelltzyy input boost: jaga CPU tetap bangun 300ms setelah sentuh */\n"
+                  "static struct pm_qos_request kaelltzyy_input_boost_qos;\n"
+                  "static void kaelltzyy_input_boost_expire(struct timer_list *t)\n"
+                  "{\n"
+                  "\tif (cpu_latency_qos_request_active(&kaelltzyy_input_boost_qos))\n"
+                  "\t\tcpu_latency_qos_remove_request(&kaelltzyy_input_boost_qos);\n"
+                  "}\n"
+                  "static DEFINE_TIMER(kaelltzyy_input_boost_timer, kaelltzyy_input_boost_expire);\n"
+                  "static void kaelltzyy_input_boost(void)\n"
+                  "{\n"
+                  "\tif (!cpu_latency_qos_request_active(&kaelltzyy_input_boost_qos))\n"
+                  "\t\tcpu_latency_qos_add_request(&kaelltzyy_input_boost_qos, 100);\n"
+                  "\telse\n"
+                  "\t\tcpu_latency_qos_update_request(&kaelltzyy_input_boost_qos, 100);\n"
+                  "\tmod_timer(&kaelltzyy_input_boost_timer, jiffies + msecs_to_jiffies(300));\n"
+                  "}\n\n"
+              )
+              s = s.replace("#include <linux/input.h>", "#include <linux/input.h>\n" + helper, 1) if "#include <linux/input.h>" in s else helper + s
+              s = s.replace(anchor, anchor + "\n\tkaelltzyy_input_boost();", 1)
+              open(p, "w").write(s)
+              print("OK input boost terpasang (pm_qos 100us, 300ms)")
+          PY
+
+      - name: C4 - Binder boost (batas mmap 4MB -> 16MB)
+        if: ${{ inputs.binder_boost }}
+        run: |
+          python3 - <<'PY'
+          import re
+          def patch(path, pattern, repl, label):
+              try:
+                  s = open(path).read()
+              except FileNotFoundError:
+                  print(f"::warning::{label}: {path} tidak ada"); return
+              n, k = re.subn(pattern, repl, s, count=1)
+              if k == 0:
+                  print(f"::warning::{label}: pola tidak ketemu di {path}"); return
+              open(path, "w").write(n); print(f"OK {label}")
+          patch("drivers/android/binder_alloc.c", r"if \(sz > SZ_4M\)", "if (sz > SZ_16M)", "binder_mmap_limit_16m")
+          patch("drivers/android/binder.c", r"if \(sz > SZ_4M\)", "if (sz > SZ_16M)", "binder_mmap_limit_16m_binder.c")
+          PY
+
+      - name: C6 - F2FS GC malas + readahead 1MB
+        if: ${{ inputs.f2fs_io_tune }}
+        run: |
+          python3 - <<'PY'
+          import re
+          def patch(path, pattern, repl, label):
+              try:
+                  s = open(path).read()
+              except FileNotFoundError:
+                  print(f"::warning::{label}: {path} tidak ada"); return
+              n, k = re.subn(pattern, repl, s, count=1)
+              if k == 0:
+                  print(f"::warning::{label}: pola tidak ketemu (mungkin sudah dipatch deep_tune)"); return
+              open(path, "w").write(n); print(f"OK {label}")
+          patch("fs/f2fs/gc.h", r"(#define\s+DEF_GC_THREAD_MIN_SLEEP_TIME\s+)30000", r"\g<1>60000", "f2fs_gc_min_sleep_60s")
+          patch("include/linux/mm.h", r"(VM_READAHEAD_PAGES\s+\(SZ_)512K", r"\g<1>1M", "readahead_1m")
+          PY
+
       - name: Info versi kernel
         run: |
           make kernelversion
@@ -688,6 +895,16 @@ jobs:
           # Uclamp (boost task game dari user-space)
           scripts/config --file out/.config -e UCLAMP_TASK -e UCLAMP_TASK_GROUP
 
+          # Energy Model wajib aktif supaya EAS bisa menempatkan task berdasar biaya energi
+          if [ "${{ inputs.energy_model_force }}" = "true" ]; then
+            scripts/config --file out/.config -e ENERGY_MODEL -e CPU_FREQ_GOV_SCHEDUTIL
+          fi
+
+          # A12 (default OFF): matikan overhead debug hanya kalau diminta manual
+          if [ "${{ inputs.debug_overhead_off }}" = "true" ]; then
+            scripts/config --file out/.config -d SCHEDSTATS -d SCHED_DEBUG -d FTRACE -d BPF_SYSCALL -d BPF_JIT
+          fi
+
           # CPUIdle governor TEO (menu rating 20 > teo 19, jadi menu harus dimatikan)
           if [ "${{ inputs.teo_idle }}" = "true" ]; then
             if grep -q "config CPU_IDLE_GOV_TEO" drivers/cpuidle/Kconfig; then
@@ -744,6 +961,31 @@ jobs:
             scripts/config --file out/.config -d PREEMPT_NONE -d PREEMPT_VOLUNTARY -e PREEMPT
           fi
 
+          # B2: SLUB hardening off + B1: THP off
+          if [ "${{ inputs.slub_hardening_off }}" = "true" ]; then
+            scripts/config --file out/.config -d SLAB_FREELIST_HARDENED -d SLAB_FREELIST_RANDOM -d HARDENED_USERCOPY -d FORTIFY_SOURCE
+          fi
+          if [ "${{ inputs.thp_off }}" = "true" ]; then
+            scripts/config --file out/.config -d TRANSPARENT_HUGEPAGE -d TRANSPARENT_HUGEPAGE_ALWAYS
+          fi
+
+          # B3: PAC/BTI off
+          if [ "${{ inputs.pac_bti_off }}" = "true" ]; then
+            scripts/config --file out/.config -d ARM64_PTR_AUTH -d ARM64_BTI -d ARM64_BTI_KERNEL -d CC_HAS_BRANCH_PROT_PAC_RET
+          fi
+
+          # B5: Mitigasi CPU off
+          if [ "${{ inputs.mitigations_off }}" = "true" ]; then
+            scripts/config --file out/.config \
+              -d UNMAP_KERNEL_AT_EL0 -d ARM64_SW_TTBR0_PAN -d HARDEN_EL2_VECTORS \
+              -d MITIGATE_SPECTRE_BRANCH_HISTORY -d ARM64_MTE
+          fi
+
+          # B4: Watchdog off
+          if [ "${{ inputs.watchdog_off }}" = "true" ]; then
+            scripts/config --file out/.config -d SOFTLOCKUP_DETECTOR -d HARDLOCKUP_DETECTOR -d DETECT_HUNG_TASK
+          fi
+
           # KSM dan WBT off
           if [ "${{ inputs.ksm_wbt_off }}" = "true" ]; then
             scripts/config --file out/.config -d KSM -d BLK_WBT -d BLK_WBT_MQ
@@ -759,7 +1001,7 @@ jobs:
             scripts/config --file out/.config -e SLUB_CPU_PARTIAL
           fi
 
-          # ReSukiSU (hook pakai kprobe) + multi-manager
+          # SukiSU-Ultra (hook pakai kprobe) + multi-manager (KernelSU Next & KowSU)
           if [ "${{ inputs.ksu_enable }}" = "true" ]; then
             scripts/config --file out/.config -e KSU -e KPROBES -e KPROBE_EVENTS
             # Multi-manager: kernel menerima tanda tangan banyak manager sekaligus (ganti manager tanpa build ulang)
@@ -767,15 +1009,8 @@ jobs:
               scripts/config --file out/.config -e KSU_MULTI_MANAGER_SUPPORT
               echo "KSU multi-manager: AKTIF"
             else
-              echo "::warning::KSU_MULTI_MANAGER_SUPPORT tidak ditemukan di source ReSukiSU; multi-manager tidak aktif (coba ksu_ref_mode lain atau isi RESUKISU_REF)"
+              echo "::warning::KSU_MULTI_MANAGER_SUPPORT tidak ditemukan di source SukiSU-Ultra; multi-manager tidak aktif (coba ksu_ref_mode lain atau isi SUKISU_REF)"
             fi
-          else
-            # Mode LKM (ksu_enable dimatikan): tanpa root bawaan, manager (Next/FinaSU/dll) memuat kernelsu.ko sendiri.
-            # Pastikan kernel mendukung muat modul + hook kprobe + simbol lengkap supaya LKM bisa jalan.
-            echo "Mode LKM: kernel dibangun tanpa root bawaan"
-            scripts/config --file out/.config \
-              -e MODULES -e MODULE_UNLOAD -e KALLSYMS -e KALLSYMS_ALL \
-              -e KPROBES -e KPROBE_EVENTS -e MODULE_FORCE_LOAD
           fi
 
           # Nama kernel
@@ -795,9 +1030,6 @@ jobs:
           fi
           if [ "${{ inputs.extra_tune }}" = "true" ]; then
             EXTRA_CFLAGS="$EXTRA_CFLAGS -DKAELLTZYY_VM_GAME"
-          fi
-          if [ "${{ inputs.cpu_tune }}" = "true" ]; then
-            EXTRA_CFLAGS="$EXTRA_CFLAGS -mcpu=cortex-a55"
           fi
           if [ "${{ inputs.polly }}" = "true" ]; then
             POLLY="-mllvm -polly -mllvm -polly-run-dce -mllvm -polly-ast-use-context -mllvm -polly-detect-keep-going"
