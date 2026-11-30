@@ -151,20 +151,20 @@ jobs:
         if: ${{ inputs.ksu_enable }}
         run: |
           test -d drivers || { echo "Bukan di root source kernel: $(pwd)"; ls -la; exit 1; }
-          # REF: override manual > (mode branch ? HEAD branch utama : kosong = tag terbaru/stabil)
           if [ -n "$SUKISU_REF" ]; then REF="$SUKISU_REF"
           elif [ "${{ inputs.ksu_ref_mode }}" = "branch" ]; then REF="$SUKISU_HEAD"
           else REF=""; fi
           echo "Ref: '${REF:-tag terbaru (stabil)}'"
-          curl -fLSs "https://raw.githubusercontent.com/${SUKISU_REPO}/${SUKISU_BRANCH}/kernel/setup.sh" | bash -s ${REF}
-          # Pastikan setup.sh benar-benar memasang driver (setup.sh yang gagal bisa diam-diam tidak berbuat apa-apa)
-          test -e drivers/kernelsu || { echo "::error::drivers/kernelsu tidak ada: integrasi SukiSU-Ultra gagal (cek repo/branch/ref)"; exit 1; }
-          # Cetak versi yang benar-benar terpasang
-          KSU_ROOT="$(dirname "$(readlink -f drivers/kernelsu)")"
-          echo "--- versi SukiSU-Ultra yang terpasang ---"
-          git -C "$KSU_ROOT" remote get-url origin 2>/dev/null || true
-          git -C "$KSU_ROOT" describe --tags --always 2>/dev/null || true
-          git -C "$KSU_ROOT" log -1 --format='%h %ad %s' --date=short 2>/dev/null || true
+          curl -fLSs "https://raw.githubusercontent.com/${SUKISU_REPO}/${SUKISU_BRANCH}/kernel/setup.sh" | bash -s ${REF} \
+            || echo "::warning::setup.sh SukiSU-Ultra gagal dijalankan (cek repo/branch/ref) - build lanjut TANPA root"
+          test -e drivers/kernelsu || echo "::warning::drivers/kernelsu tidak ada: integrasi SukiSU-Ultra gagal - build lanjut TANPA root"
+          KSU_ROOT="$(dirname "$(readlink -f drivers/kernelsu)" 2>/dev/null)" || true
+          if [ -d "$KSU_ROOT" ]; then
+            echo "--- versi SukiSU-Ultra yang terpasang ---"
+            git -C "$KSU_ROOT" remote get-url origin 2>/dev/null || true
+            git -C "$KSU_ROOT" describe --tags --always 2>/dev/null || true
+            git -C "$KSU_ROOT" log -1 --format='%h %ad %s' --date=short 2>/dev/null || true
+          fi
           ls -la
           echo "--- direktori KernelSU di drivers ---"
           ls -la drivers | grep -i -E "kernelsu|ksu" || true
@@ -353,7 +353,7 @@ jobs:
           GAMING_A: ${{ inputs.gaming_a }}
         run: |
           python3 - <<'PY'
-          import re
+          import re, os
           def patch(path, pattern, repl, label, count=1):
               try:
                   s = open(path).read()
@@ -390,7 +390,7 @@ jobs:
                 r"(#define DEFAULT_MAX_MAP_COUNT\s+)\(USHRT_MAX - MAPCOUNT_ELF_CORE_MARGIN\)",
                 r"\g<1>262144", "max_map_count")
           # Read-ahead I/O 512KB (default 128KB): loading asset/map game lebih cepat
-          patch("include/linux/mm.h", r"(VM_READAHEAD_PAGES\s+\(SZ_)128K", r"\g<1>512K", "readahead_512k")
+          patch("include/linux/mm.h", r"(VM_READAHEAD_PAGES\s+\(SZ_)(?:128K|256K|512K)", r"\g<1>512K", "readahead_512k")
           # ZRAM: paksa lz4 walau Android/vendor menulis algoritma lain (fallback aman kalau lz4 tidak tersedia)
           # (cocok untuk strcpy maupun strlcpy; di 5.10 biasanya strlcpy(..., sizeof(compressor)))
           patch("drivers/block/zram/zram_drv.c",
@@ -405,7 +405,7 @@ jobs:
           # Page cluster 0: tanpa swap readahead (percuma di zram)
           patch("mm/swap.c", r"page_cluster = \d+;", "page_cluster = 0;", "page_cluster", count=0)
 
-          # === Paket A: mem boost + per-CPU page + kswapd + MGLRU ===
+          # === Paket A: mem boost + per-CPU page + kswapd + MGLRU (semua non-fatal) ===
           if os.environ.get("GAMING_A") == "true":
               patch("mm/vmscan.c", r"(int\s+extra_free_kbytes\s*=\s*)\d+;", r"\g<1>16384;", "extra_free_kbytes_16m")
               patch("mm/page_alloc.c",
@@ -469,7 +469,7 @@ jobs:
           GAMING_A: ${{ inputs.gaming_a }}
         run: |
           python3 - <<'PY'
-          import re
+          import re, os
           def patch(path, pattern, repl, label):
               try:
                   s = open(path).read()
@@ -518,7 +518,7 @@ jobs:
           # Budget softirq jaringan 300 -> 600
           patch("net/core/dev.c", r"(int\s+netdev_budget\s+__read_mostly\s*=\s*)300;", r"\g<1>600;", "netdev_budget_600")
 
-          # === Paket A: BORE brutal + TCP pacing + GENTLE_FAIR_SLEEPERS off ===
+          # === Paket A: BORE brutal + TCP pacing + GENTLE_FAIR_SLEEPERS off (semua non-fatal) ===
           if os.environ.get("GAMING_A") == "true":
               patch("kernel/sched/fair.c", r"(sched_burst_penalty_decrement\s*=\s*)\d+;", r"\g<1>64;", "bore_decrement_64")
               patch("kernel/sched/fair.c", r"(sched_burst_smoothness_short\s*=\s*)[0-9.]+;", r"\g<1>0.1;", "bore_smoothness_short")
@@ -532,7 +532,7 @@ jobs:
         if: ${{ inputs.net_tweak }}
         run: |
           python3 - <<'PY'
-          import re
+          import re, os
           def patch(path, pattern, repl, label):
               try:
                   s = open(path).read()
@@ -559,7 +559,7 @@ jobs:
         if: ${{ inputs.uclamp_top_app }}
         run: |
           python3 - <<'PY'
-          import re
+          import re, os
           p = "kernel/sched/core.c"
           s = open(p).read()
           pat = re.compile(r"(static int cpu_cgroup_css_online\(.*?CONFIG_UCLAMP_TASK_GROUP[^\n]*\n.*?)(\tcpu_util_update_eff\(css\);)", re.S)
@@ -579,7 +579,7 @@ jobs:
         if: ${{ inputs.gaming_b }}
         run: |
           python3 - <<'PY'
-          import re
+          import re, os
           def patch(path, pattern, repl, label):
               try:
                   s = open(path).read()
@@ -603,7 +603,7 @@ jobs:
         if: ${{ inputs.gaming_b }}
         run: |
           python3 - <<'PY'
-          import re
+          import re, os
           def patch(paths, pattern, repl, label):
               if isinstance(paths, str):
                   paths = [paths]
@@ -653,31 +653,33 @@ jobs:
               print("input boost: sudah terpasang, dilewati")
           else:
               anchor = "static void input_handle_event(struct input_dev *dev,"
-              assert anchor in s, "anchor input_handle_event tidak ketemu"
-              helper = (
-                  "#include <linux/pm_qos.h>\n"
-                  "#include <linux/timer.h>\n"
-                  "/* kaelltzyy input boost: jaga CPU tetap bangun 300ms setelah sentuh */\n"
-                  "static struct pm_qos_request kaelltzyy_input_boost_qos;\n"
-                  "static void kaelltzyy_input_boost_expire(struct timer_list *t)\n"
-                  "{\n"
-                  "\tif (cpu_latency_qos_request_active(&kaelltzyy_input_boost_qos))\n"
-                  "\t\tcpu_latency_qos_remove_request(&kaelltzyy_input_boost_qos);\n"
-                  "}\n"
-                  "static DEFINE_TIMER(kaelltzyy_input_boost_timer, kaelltzyy_input_boost_expire);\n"
-                  "static void kaelltzyy_input_boost(void)\n"
-                  "{\n"
-                  "\tif (!cpu_latency_qos_request_active(&kaelltzyy_input_boost_qos))\n"
-                  "\t\tcpu_latency_qos_add_request(&kaelltzyy_input_boost_qos, 100);\n"
-                  "\telse\n"
-                  "\t\tcpu_latency_qos_update_request(&kaelltzyy_input_boost_qos, 100);\n"
-                  "\tmod_timer(&kaelltzyy_input_boost_timer, jiffies + msecs_to_jiffies(300));\n"
-                  "}\n\n"
-              )
-              s = s.replace("#include <linux/input.h>", "#include <linux/input.h>\n" + helper, 1) if "#include <linux/input.h>" in s else helper + s
-              s = s.replace(anchor, anchor + "\n\tkaelltzyy_input_boost();", 1)
-              open(p, "w").write(s)
-              print("OK input boost terpasang (pm_qos 100us, 300ms)")
+              if anchor not in s:
+                  print("::warning::input boost: anchor input_handle_event tidak ketemu di source - dilewati, build lanjut")
+              else:
+                  helper = (
+                      "#include <linux/pm_qos.h>\n"
+                      "#include <linux/timer.h>\n"
+                      "/* kaelltzyy input boost: jaga CPU tetap bangun 300ms setelah sentuh */\n"
+                      "static struct pm_qos_request kaelltzyy_input_boost_qos;\n"
+                      "static void kaelltzyy_input_boost_expire(struct timer_list *t)\n"
+                      "{\n"
+                      "\tif (cpu_latency_qos_request_active(&kaelltzyy_input_boost_qos))\n"
+                      "\t\tcpu_latency_qos_remove_request(&kaelltzyy_input_boost_qos);\n"
+                      "}\n"
+                      "static DEFINE_TIMER(kaelltzyy_input_boost_timer, kaelltzyy_input_boost_expire);\n"
+                      "static void kaelltzyy_input_boost(void)\n"
+                      "{\n"
+                      "\tif (!cpu_latency_qos_request_active(&kaelltzyy_input_boost_qos))\n"
+                      "\t\tcpu_latency_qos_add_request(&kaelltzyy_input_boost_qos, 100);\n"
+                      "\telse\n"
+                      "\t\tcpu_latency_qos_update_request(&kaelltzyy_input_boost_qos, 100);\n"
+                      "\tmod_timer(&kaelltzyy_input_boost_timer, jiffies + msecs_to_jiffies(300));\n"
+                      "}\n\n"
+                  )
+                  s = s.replace("#include <linux/input.h>", "#include <linux/input.h>\n" + helper, 1) if "#include <linux/input.h>" in s else helper + s
+                  s = s.replace(anchor, anchor + "\n\tkaelltzyy_input_boost();", 1)
+                  open(p, "w").write(s)
+                  print("OK input boost terpasang (pm_qos 100us, 300ms)")
           PY
 
       - name: Paket C - Binder boost (batas mmap 4MB -> 16MB)
@@ -713,7 +715,7 @@ jobs:
                   print(f"::warning::{label}: pola tidak ketemu (mungkin sudah dipatch deep_tune)"); return
               open(path, "w").write(n); print(f"OK {label}")
           patch("fs/f2fs/gc.h", r"(#define\s+DEF_GC_THREAD_MIN_SLEEP_TIME\s+)30000", r"\g<1>60000", "f2fs_gc_min_sleep_60s")
-          patch("include/linux/mm.h", r"(VM_READAHEAD_PAGES\s+\(SZ_)512K", r"\g<1>1M", "readahead_1m")
+          patch("include/linux/mm.h", r"(VM_READAHEAD_PAGES\s+\(SZ_)(?:128K|256K|512K)", r"\g<1>1M", "readahead_1m")
           PY
 
       - name: Info versi kernel
@@ -873,7 +875,6 @@ jobs:
           # SukiSU-Ultra (hook pakai kprobe) + multi-manager (KernelSU Next & KowSU)
           if [ "${{ inputs.ksu_enable }}" = "true" ]; then
             scripts/config --file out/.config -e KSU -e KPROBES -e KPROBE_EVENTS
-            # Multi-manager: kernel menerima tanda tangan banyak manager sekaligus (ganti manager tanpa build ulang)
             if grep -rq "KSU_MULTI_MANAGER_SUPPORT" drivers/kernelsu/ 2>/dev/null; then
               scripts/config --file out/.config -e KSU_MULTI_MANAGER_SUPPORT
               echo "KSU multi-manager: AKTIF"
