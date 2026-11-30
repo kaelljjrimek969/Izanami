@@ -29,14 +29,18 @@ on:
         type: boolean
         default: true
       ksu_variant:
-        description: "Varian root: next = KernelSU-Next, resukisu = ReSukiSU (multi-manager), kowsu = KernelSU-KoWSU (deepongi-labs), official = KernelSU resmi (tiann)"
+        description: "Varian root. resukisu (default) = ReSukiSU/BakaSU, dukung multi-manager dalam 1 kernel. Lainnya: next, kowsu, official"
         type: choice
-        default: "next"
+        default: "resukisu"
         options:
-          - next
           - resukisu
+          - next
           - kowsu
           - official
+      ksu_multi_manager:
+        description: "Multi-manager: 1 kernel bisa dikelola beberapa aplikasi manager (KernelSU/Next/KowSU/ReSukiSU/SukiSU/RKSU/MKSU) tanpa build ulang. Aktif otomatis hanya kalau varian punya opsinya"
+        type: boolean
+        default: true
       ksu_ref_mode:
         description: "Versi root: branch = commit terbaru (HEAD branch utama, paling baru), tag = rilis bertag terbaru (lebih stabil)"
         type: choice
@@ -103,7 +107,7 @@ env:
   KSU_BRANCH: dev
   KSU_HEAD: dev
   KSU_REF: ""
-  # ReSukiSU (multi-manager)
+  # ReSukiSU (multi-manager). Repo ini sekarang bernama Baka-SU/BakaSU, nama lama otomatis di-redirect GitHub
   RESUKISU_REPO: ReSukiSU/ReSukiSU
   RESUKISU_BRANCH: main
   RESUKISU_HEAD: main
@@ -810,6 +814,15 @@ jobs:
           # KernelSU (next atau resukisu, hook pakai kprobe)
           if [ "${{ inputs.ksu_enable }}" = "true" ]; then
             echo "KSU varian: ${{ inputs.ksu_variant }}"
+            # Multi-manager: kernel menerima tanda tangan beberapa manager sekaligus (tanpa build ulang saat ganti manager)
+            if [ "${{ inputs.ksu_multi_manager }}" = "true" ]; then
+              if grep -rq "KSU_MULTI_MANAGER_SUPPORT" drivers/kernelsu/ 2>/dev/null; then
+                scripts/config --file out/.config -e KSU_MULTI_MANAGER_SUPPORT
+                echo "KSU multi-manager: AKTIF"
+              else
+                echo "::warning::KSU_MULTI_MANAGER_SUPPORT tidak ada di varian ${{ inputs.ksu_variant }}; multi-manager tidak aktif (coba varian resukisu)"
+              fi
+            fi
             scripts/config --file out/.config -e KSU -e KPROBES -e KPROBE_EVENTS
           fi
 
