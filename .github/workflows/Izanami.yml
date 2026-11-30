@@ -25,7 +25,7 @@ on:
           - full
           - none
       ksu_enable:
-        description: "Integrasi root (ReSukiSU, multi-manager: 1 kernel untuk banyak manager)"
+        description: "Integrasi root (ReSukiSU/BakaSU, multi-manager: manager BakaSU, KernelSU resmi, KowSU)"
         type: boolean
         default: true
       ksu_ref_mode:
@@ -85,13 +85,14 @@ env:
   # Nama yang tampil di HP (uname -r)
   KERNEL_LOCALVERSION: Izanami-Experimental
   ARCH: arm64
-  # Root: ReSukiSU (repo sekarang bernama Baka-SU/BakaSU, nama lama otomatis di-redirect GitHub)
-  # Multi-manager: 1 kernel bisa dikelola KernelSU / KernelSU-Next / KowSU / ReSukiSU / SukiSU / RKSU / MKSU
+  # Root: ReSukiSU, sekarang bernama BakaSU (Baka-SU/BakaSU)
+  # Multi-manager (menurut README BakaSU): 1 kernel bisa dikelola manager BakaSU/ReSukiSU, KernelSU resmi, dan KowSU
+  # Manager BakaSU harus sama versinya dengan kernel (ksud ikut manager)
   # Versi ditentukan input ksu_ref_mode:
   #   branch = HEAD branch utama (commit terbaru) -> RESUKISU_HEAD
   #   tag    = rilis bertag terbaru (REF kosong, setup.sh memilih tag terbaru)
   # RESUKISU_REF diisi manual = menimpa keduanya (tag/branch/commit tertentu, mis. kalau versi terbaru gagal build)
-  RESUKISU_REPO: ReSukiSU/ReSukiSU
+  RESUKISU_REPO: Baka-SU/BakaSU
   RESUKISU_BRANCH: main
   RESUKISU_HEAD: main
   RESUKISU_REF: ""
@@ -768,6 +769,13 @@ jobs:
             else
               echo "::warning::KSU_MULTI_MANAGER_SUPPORT tidak ditemukan di source ReSukiSU; multi-manager tidak aktif (coba ksu_ref_mode lain atau isi RESUKISU_REF)"
             fi
+          else
+            # Mode LKM (ksu_enable dimatikan): tanpa root bawaan, manager (Next/FinaSU/dll) memuat kernelsu.ko sendiri.
+            # Pastikan kernel mendukung muat modul + hook kprobe + simbol lengkap supaya LKM bisa jalan.
+            echo "Mode LKM: kernel dibangun tanpa root bawaan"
+            scripts/config --file out/.config \
+              -e MODULES -e MODULE_UNLOAD -e KALLSYMS -e KALLSYMS_ALL \
+              -e KPROBES -e KPROBE_EVENTS -e MODULE_FORCE_LOAD
           fi
 
           # Nama kernel
