@@ -764,7 +764,7 @@ jobs:
 
           MAKE_ARGS=(ARCH=arm64 LLVM=1 LLVM_IAS=1 O=out
             CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
-            CC="ccache clang")
+            CC=clang)
 
           make "${MAKE_ARGS[@]}" ${{ inputs.defconfig }}
 
@@ -936,7 +936,9 @@ jobs:
             echo "================ ERROR BUILD (30 baris terakhir) ================"
             tail -30 build.log
             echo "================ DAFTAR BARIS ERROR ================"
-            grep -n -i -E "error:|Error [0-9]" build.log | head -20 || true
+            grep -n -i -E "error:|\*\*\*|Error [0-9]|undefined|ld.lld" build.log | grep -v "Broken pipe" | head -30 || true
+            echo "================ ULANGI SERIAL (-j1) UNTUK ERROR ASLI ================"
+            make "${MAKE_ARGS[@]}" KCFLAGS="$EXTRA_CFLAGS" -j1 Image 2>&1 | grep -v "Broken pipe" | tail -60 || true
             echo "================ DISK & RAM SAAT GAGAL ================"
             df -h / /mnt || true
             free -h || true
