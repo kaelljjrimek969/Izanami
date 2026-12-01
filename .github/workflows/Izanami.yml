@@ -89,7 +89,7 @@ env:
   SUKISU_REPO: ReSukiSU/ReSukiSU
   SUKISU_BRANCH: main
   SUKISU_HEAD: main
-  SUKISU_REF: ""
+  SUKISU_REF: "v4.1.0"
   ANYKERNEL_REPO: https://github.com/osm0sis/AnyKernel3
   TZ: Asia/Jakarta
 
