@@ -60,7 +60,7 @@ on:
         type: boolean
         default: true
       gaming_a:
-        description: "Paket A (aman): input boost, GENTLE_FAIR_SLEEPERS off, kswapd nice -5, MGLRU 2000ms, schedutil 250us, TCP pacing, printk senyap, mem boost 16MB, per-CPU page list, ZRAM writeback, BORE brutal, uclamp top-app 700"
+        description: "Paket A (aman): GENTLE_FAIR_SLEEPERS off, kswapd nice -5, MGLRU 2000ms, schedutil 250us, TCP pacing, printk senyap, mem boost 16MB, per-CPU page list, ZRAM writeback, BORE brutal, uclamp top-app 700"
         type: boolean
         default: true
       gaming_b:
@@ -646,45 +646,6 @@ jobs:
           patch("net/core/dev.c", r"(unsigned\s+int\s+__read_mostly\s+netdev_budget_usecs\s*=\s*)2\s*\*\s*USEC_PER_SEC\s*/\s*HZ;", r"\g<1>4 * USEC_PER_SEC / HZ;", "netdev_budget_usecs_x2")
           PY
           git diff -U0 kernel/sched/features.h kernel/sched/topology.c mm/vmstat.c mm/compaction.c block/mq-deadline.c net/core/dev.c | grep -E '^[+-][^+-]' || true
-
-      - name: Paket A - Input boost (sentuh = core tetap bangun 300ms)
-        if: ${{ inputs.gaming_a }}
-        run: |
-          python3 - <<'PY'
-          p = "drivers/input/input.c"
-          s = open(p).read()
-          if "kaelltzyy_input_boost" in s:
-              print("input boost: sudah terpasang, dilewati")
-          else:
-              anchor = "static void input_handle_event(struct input_dev *dev,"
-              if anchor not in s:
-                  print("::warning::input boost: anchor input_handle_event tidak ketemu di source - dilewati, build lanjut")
-              else:
-                  helper = (
-                      "#include <linux/pm_qos.h>\n"
-                      "#include <linux/timer.h>\n"
-                      "/* kaelltzyy input boost: jaga CPU tetap bangun 300ms setelah sentuh */\n"
-                      "static struct pm_qos_request kaelltzyy_input_boost_qos;\n"
-                      "static void kaelltzyy_input_boost_expire(struct timer_list *t)\n"
-                      "{\n"
-                      "\tif (cpu_latency_qos_request_active(&kaelltzyy_input_boost_qos))\n"
-                      "\t\tcpu_latency_qos_remove_request(&kaelltzyy_input_boost_qos);\n"
-                      "}\n"
-                      "static DEFINE_TIMER(kaelltzyy_input_boost_timer, kaelltzyy_input_boost_expire);\n"
-                      "static void kaelltzyy_input_boost(void)\n"
-                      "{\n"
-                      "\tif (!cpu_latency_qos_request_active(&kaelltzyy_input_boost_qos))\n"
-                      "\t\tcpu_latency_qos_add_request(&kaelltzyy_input_boost_qos, 100);\n"
-                      "\telse\n"
-                      "\t\tcpu_latency_qos_update_request(&kaelltzyy_input_boost_qos, 100);\n"
-                      "\tmod_timer(&kaelltzyy_input_boost_timer, jiffies + msecs_to_jiffies(300));\n"
-                      "}\n\n"
-                  )
-                  s = s.replace("#include <linux/input.h>", "#include <linux/input.h>\n" + helper, 1) if "#include <linux/input.h>" in s else helper + s
-                  s = s.replace(anchor, anchor + "\n\tkaelltzyy_input_boost();", 1)
-                  open(p, "w").write(s)
-                  print("OK input boost terpasang (pm_qos 100us, 300ms)")
-          PY
 
       - name: Paket C - Binder boost (batas mmap 4MB -> 16MB, pola fleksibel)
         if: ${{ inputs.gaming_c }}
