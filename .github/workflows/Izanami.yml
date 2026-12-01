@@ -64,7 +64,7 @@ on:
         type: boolean
         default: true
       gaming_b:
-        description: "Paket B (eksperimental): THP off, SLUB hardening off, PAC/BTI off, mitigasi CPU off, watchdog off, extra_tune, deep_tune. Matikan kalau bootloop untuk bisect"
+        description: "Paket B (eksperimental): tuning angka jaringan/softirq, scheduler, memori, I/O (tanpa mematikan proteksi kernel). Matikan kalau bootloop untuk bisect"
         type: boolean
         default: true
       gaming_c:
@@ -827,17 +827,6 @@ jobs:
             scripts/config --file out/.config -d PREEMPT_NONE -d PREEMPT_VOLUNTARY -e PREEMPT
           fi
 
-          # Paket B: SLUB hardening off + THP off + PAC/BTI off + mitigasi off + watchdog off
-          if [ "${{ inputs.gaming_b }}" = "true" ]; then
-            scripts/config --file out/.config \
-              -d SLAB_FREELIST_HARDENED -d SLAB_FREELIST_RANDOM -d HARDENED_USERCOPY -d FORTIFY_SOURCE \
-              -d TRANSPARENT_HUGEPAGE -d TRANSPARENT_HUGEPAGE_ALWAYS \
-              -d ARM64_PTR_AUTH -d ARM64_BTI -d ARM64_BTI_KERNEL -d CC_HAS_BRANCH_PROT_PAC_RET \
-              -d UNMAP_KERNEL_AT_EL0 -d ARM64_SW_TTBR0_PAN -d HARDEN_EL2_VECTORS \
-              -d MITIGATE_SPECTRE_BRANCH_HISTORY -d ARM64_MTE \
-              -d SOFTLOCKUP_DETECTOR -d HARDLOCKUP_DETECTOR -d DETECT_HUNG_TASK
-          fi
-
           # KSM dan WBT off
           if [ "${{ inputs.ksm_wbt_off }}" = "true" ]; then
             scripts/config --file out/.config -d KSM -d BLK_WBT -d BLK_WBT_MQ
@@ -846,11 +835,6 @@ jobs:
           # RPS/XPS (biasanya sudah aktif di GKI; ini memastikan saja)
           if [ "${{ inputs.net_tweak }}" = "true" ]; then
             scripts/config --file out/.config -e RPS -e XPS
-          fi
-
-          # SLUB per-CPU partial list: alokasi objek kernel lebih cepat (kurangi lock contention)
-          if [ "${{ inputs.gaming_b }}" = "true" ]; then
-            scripts/config --file out/.config -e SLUB_CPU_PARTIAL
           fi
 
           # SukiSU-Ultra (hook pakai kprobe)
