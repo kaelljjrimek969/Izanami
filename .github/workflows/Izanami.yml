@@ -86,6 +86,7 @@ env:
   KERNEL_LOCALVERSION: Izanami-Experimental
   ARCH: arm64
   # Root: SukiSU-Ultra (SukiSU-Ultra/SukiSU-Ultra)
+  # Multi-manager SukiSU-Ultra built-in via kernel/manager/apk_sign.c (menerima KSU Next/KowSU/dll)
   # Versi ditentukan input ksu_ref_mode:
   #   branch = HEAD branch utama (commit terbaru / paling baru)
   #   tag    = rilis bertag terbaru (lebih stabil)
@@ -390,7 +391,7 @@ jobs:
                 r"(#define DEFAULT_MAX_MAP_COUNT\s+)\(USHRT_MAX - MAPCOUNT_ELF_CORE_MARGIN\)",
                 r"\g<1>262144", "max_map_count")
           # Read-ahead I/O 512KB (default 128KB): loading asset/map game lebih cepat
-          patch("include/linux/mm.h", r"(VM_READAHEAD_PAGES\s+\(SZ_)(?:128K|256K|512K)", r"\g<1>512K", "readahead_512k")
+          patch("include/linux/mm.h", r"(VM_READAHEAD_PAGES\s*\(?SZ_)(?:128K|256K|512K)", r"\g<1>512K", "readahead_512k")
           # ZRAM: paksa lz4 walau Android/vendor menulis algoritma lain (fallback aman kalau lz4 tidak tersedia)
           # (cocok untuk strcpy maupun strlcpy; di 5.10 biasanya strlcpy(..., sizeof(compressor)))
           patch("drivers/block/zram/zram_drv.c",
@@ -405,15 +406,13 @@ jobs:
           # Page cluster 0: tanpa swap readahead (percuma di zram)
           patch("mm/swap.c", r"page_cluster = \d+;", "page_cluster = 0;", "page_cluster", count=0)
 
-          # === Paket A: mem boost + per-CPU page + kswapd + MGLRU (semua non-fatal) ===
+          # === Paket A: mem boost + per-CPU page + kswapd + MGLRU (pola fleksibel, non-fatal) ===
           if os.environ.get("GAMING_A") == "true":
-              patch("mm/vmscan.c", r"(int\s+extra_free_kbytes\s*=\s*)\d+;", r"\g<1>16384;", "extra_free_kbytes_16m")
-              patch("mm/page_alloc.c",
-                    r"(new_min_free_kbytes \+= )5120;",
-                    r"\g<1>16384;", "min_free_boost_16m")
-              patch("mm/page_alloc.c", r"(int\s+percpu_pagelist_fraction\s*=\s*)8;", r"\g<1>4;", "percpu_pagelist_fraction_4")
-              patch("mm/vmscan.c", r"(set_user_nice\(tsk,\s*)0\);", r"\g<1>-5);", "kswapd_nice_-5")
-              patch("mm/vmscan.c", r"(unsigned int lru_gen_min_ttl\s*=\s*)1000;", r"\g<1>2000;", "lru_gen_min_ttl_2000")
+              patch("mm/vmscan.c", r"(extra_free_kbytes\s*=\s*)\d+;", r"\g<1>16384;", "extra_free_kbytes_16m")
+              patch("mm/page_alloc.c", r"(new_min_free_kbytes \+= )5120;", r"\g<1>16384;", "min_free_boost_16m")
+              patch("mm/page_alloc.c", r"(percpu_pagelist_fraction\s*=\s*)\d+;", r"\g<1>4;", "percpu_pagelist_fraction_4")
+              patch("mm/vmscan.c", r"(set_user_nice\(\w+,\s*)0\);", r"\g<1>-5);", "kswapd_nice_-5")
+              patch("mm/vmscan.c", r"(lru_gen_min_ttl\s*=\s*)\d+;", r"\g<1>2000;", "lru_gen_min_ttl_2000")
           PY
           echo "--- zram compressor di source ---"
           grep -n "default_compressor\|zram->compressor" drivers/block/zram/zram_drv.c || true
@@ -518,12 +517,12 @@ jobs:
           # Budget softirq jaringan 300 -> 600
           patch("net/core/dev.c", r"(int\s+netdev_budget\s+__read_mostly\s*=\s*)300;", r"\g<1>600;", "netdev_budget_600")
 
-          # === Paket A: BORE brutal + TCP pacing + GENTLE_FAIR_SLEEPERS off (semua non-fatal) ===
+          # === Paket A: BORE brutal + TCP pacing + GENTLE_FAIR_SLEEPERS off (pola fleksibel, non-fatal) ===
           if os.environ.get("GAMING_A") == "true":
               patch("kernel/sched/fair.c", r"(sched_burst_penalty_decrement\s*=\s*)\d+;", r"\g<1>64;", "bore_decrement_64")
               patch("kernel/sched/fair.c", r"(sched_burst_smoothness_short\s*=\s*)[0-9.]+;", r"\g<1>0.1;", "bore_smoothness_short")
-              patch("net/ipv4/tcp_output.c", r"(sysctl_tcp_pacing_ss_ratio\s*=\s*)200;", r"\g<1>350;", "tcp_pacing_ss_350")
-              patch("net/ipv4/tcp_output.c", r"(sysctl_tcp_pacing_ca_ratio\s*=\s*)120;", r"\g<1>200;", "tcp_pacing_ca_200")
+              patch("net/ipv4/tcp_output.c", r"(sysctl_tcp_pacing_ss_ratio[^=;]*=\s*)200;", r"\g<1>350;", "tcp_pacing_ss_350")
+              patch("net/ipv4/tcp_output.c", r"(sysctl_tcp_pacing_ca_ratio[^=;]*=\s*)120;", r"\g<1>200;", "tcp_pacing_ca_200")
               patch("kernel/sched/features.h", r"SCHED_FEAT\(GENTLE_FAIR_SLEEPERS,\s*true\)", "SCHED_FEAT(GENTLE_FAIR_SLEEPERS, false)", "gentle_fair_sleepers_off")
           PY
           git diff -U0 kernel/sched/cpufreq_schedutil.c mm/vmstat.c net/ipv4/tcp_ipv4.c kernel/sched/fair.c kernel/time/timer.c fs/f2fs/gc.h mm/compaction.c net/core/sock.c net/core/dev.c | grep -E '^[+-][^+-]' || true
@@ -682,41 +681,56 @@ jobs:
                   print("OK input boost terpasang (pm_qos 100us, 300ms)")
           PY
 
-      - name: Paket C - Binder boost (batas mmap 4MB -> 16MB)
+      - name: Paket C - Binder boost (batas mmap 4MB -> 16MB, pola fleksibel)
         if: ${{ inputs.gaming_c }}
         run: |
           python3 - <<'PY'
           import re
-          def patch(path, pattern, repl, label):
-              try:
-                  s = open(path).read()
-              except FileNotFoundError:
-                  print(f"::warning::{label}: {path} tidak ada"); return
-              n, k = re.subn(pattern, repl, s, count=1)
-              if k == 0:
-                  print(f"::warning::{label}: pola tidak ketemu di {path}"); return
-              open(path, "w").write(n); print(f"OK {label}")
-          patch("drivers/android/binder_alloc.c", r"if \(sz > SZ_4M\)", "if (sz > SZ_16M)", "binder_mmap_limit_16m")
-          patch("drivers/android/binder.c", r"if \(sz > SZ_4M\)", "if (sz > SZ_16M)", "binder_mmap_limit_16m_binder.c")
+          def patch(paths, pattern, repl, label):
+              for path in (paths if isinstance(paths, list) else [paths]):
+                  try:
+                      s = open(path).read()
+                  except FileNotFoundError:
+                      print(f"::warning::{label}: {path} tidak ada"); continue
+                  n, k = re.subn(pattern, repl, s, count=1)
+                  if k:
+                      open(path, "w").write(n); print(f"OK {label} ({path})"); return
+              print(f"::warning::{label}: pola tidak ketemu di semua file - dilewati")
+          patch(["drivers/android/binder_alloc.c", "drivers/android/binder.c"],
+                r"(sz\s*>\s*)SZ_4M", r"\g<1>SZ_16M", "binder_mmap_limit_16m")
           PY
 
-      - name: Paket C - F2FS GC malas + readahead 1MB
+      - name: Paket C - F2FS GC malas + readahead 1MB (pola fleksibel)
         if: ${{ inputs.gaming_c }}
         run: |
           python3 - <<'PY'
           import re
-          def patch(path, pattern, repl, label):
-              try:
-                  s = open(path).read()
-              except FileNotFoundError:
-                  print(f"::warning::{label}: {path} tidak ada"); return
-              n, k = re.subn(pattern, repl, s, count=1)
-              if k == 0:
-                  print(f"::warning::{label}: pola tidak ketemu (mungkin sudah dipatch deep_tune)"); return
-              open(path, "w").write(n); print(f"OK {label}")
-          patch("fs/f2fs/gc.h", r"(#define\s+DEF_GC_THREAD_MIN_SLEEP_TIME\s+)30000", r"\g<1>60000", "f2fs_gc_min_sleep_60s")
-          patch("include/linux/mm.h", r"(VM_READAHEAD_PAGES\s+\(SZ_)(?:128K|256K|512K)", r"\g<1>1M", "readahead_1m")
+          def patch(paths, pattern, repl, label):
+              for path in (paths if isinstance(paths, list) else [paths]):
+                  try:
+                      s = open(path).read()
+                  except FileNotFoundError:
+                      print(f"::warning::{label}: {path} tidak ada"); continue
+                  n, k = re.subn(pattern, repl, s, count=1)
+                  if k:
+                      open(path, "w").write(n); print(f"OK {label} ({path})"); return
+              print(f"::warning::{label}: pola tidak ketemu - dilewati")
+          patch("fs/f2fs/gc.h", r"(DEF_GC_THREAD_MIN_SLEEP_TIME\s+)30000", r"\g<1>60000", "f2fs_gc_min_sleep_60s")
+          patch("include/linux/mm.h", r"(VM_READAHEAD_PAGES\s*\(?SZ_)(?:128K|256K|512K)", r"\g<1>1M", "readahead_1m")
           PY
+
+      - name: Diagnostik source (untuk pola yang gagal)
+        if: ${{ inputs.gaming_a || inputs.gaming_c }}
+        run: |
+          echo "=== VM_READAHEAD_PAGES ==="; grep -n "VM_READAHEAD_PAGES" include/linux/mm.h || echo "tidak ada"
+          echo "=== extra_free_kbytes ==="; grep -rn "extra_free_kbytes" mm/ | head -3 || echo "tidak ada"
+          echo "=== percpu_pagelist_fraction ==="; grep -rn "percpu_pagelist_fraction" mm/ | head -3 || echo "tidak ada"
+          echo "=== lru_gen_min_ttl ==="; grep -rn "lru_gen_min_ttl" mm/ | head -3 || echo "tidak ada"
+          echo "=== set_user_nice di vmscan ==="; grep -n "set_user_nice" mm/vmscan.c || echo "tidak ada"
+          echo "=== pacing ratio ==="; grep -rn "pacing_ss_ratio\|pacing_ca_ratio" net/ipv4/ | head -4 || echo "tidak ada"
+          echo "=== binder mmap limit ==="; grep -rn "SZ_4M\|SZ_16M" drivers/android/ | head -4 || echo "tidak ada"
+          echo "=== BORE tunables ==="; grep -n "burst_penalty_decrement\|burst_smoothness" kernel/sched/fair.c | head -4 || echo "tidak ada"
+          echo "=== imbalance_pct ==="; grep -n "imbalance_pct" kernel/sched/topology.c | head -4 || echo "tidak ada"
 
       - name: Info versi kernel
         run: |
@@ -872,14 +886,14 @@ jobs:
             scripts/config --file out/.config -e SLUB_CPU_PARTIAL
           fi
 
-          # SukiSU-Ultra (hook pakai kprobe) + multi-manager (KernelSU Next & KowSU)
+          # SukiSU-Ultra (hook pakai kprobe)
+          # Multi-manager SukiSU-Ultra built-in lewat apk_sign.c (manager KSU Next/KowSU/dll langsung dikenali)
           if [ "${{ inputs.ksu_enable }}" = "true" ]; then
             scripts/config --file out/.config -e KSU -e KPROBES -e KPROBE_EVENTS
-            if grep -rq "KSU_MULTI_MANAGER_SUPPORT" drivers/kernelsu/ 2>/dev/null; then
-              scripts/config --file out/.config -e KSU_MULTI_MANAGER_SUPPORT
-              echo "KSU multi-manager: AKTIF"
+            if grep -rq -i -E "kowsu|ksun|rksu|mksu|wksu" drivers/kernelsu/ 2>/dev/null; then
+              echo "KSU multi-manager (apk_sign.c): AKTIF - manager KernelSU Next & KowSU dikenali"
             else
-              echo "::warning::KSU_MULTI_MANAGER_SUPPORT tidak ditemukan di source SukiSU-Ultra; multi-manager tidak aktif (coba ksu_ref_mode lain atau isi SUKISU_REF)"
+              echo "Info: key manager lain tidak terdeteksi di apk_sign.c (bukan error, build tetap jalan)"
             fi
           fi
 
@@ -910,7 +924,15 @@ jobs:
             fi
           fi
           echo "KCFLAGS: $EXTRA_CFLAGS"
-          make "${MAKE_ARGS[@]}" KCFLAGS="$EXTRA_CFLAGS" -j"$(nproc --all)" Image 2>&1 | tee build.log
+          make "${MAKE_ARGS[@]}" KCFLAGS="$EXTRA_CFLAGS" -j"$(nproc --all)" Image 2>&1 | tee build.log || {
+            echo ""
+            echo "================ ERROR BUILD (30 baris terakhir) ================"
+            tail -30 build.log
+            echo "================ DAFTAR BARIS ERROR ================"
+            grep -n -i -E "error:|Error [0-9]" build.log | head -20 || true
+            echo "================ AKHIR LAPORAN ERROR ================"
+            exit 1
+          }
 
           ccache -s || true
           test -f out/arch/arm64/boot/Image || { echo "Build gagal: Image tidak ada"; exit 1; }
