@@ -795,7 +795,12 @@ jobs:
             fi
           fi
           echo "KCFLAGS: $EXTRA_CFLAGS"
-          make "${MAKE_ARGS[@]}" KCFLAGS="$EXTRA_CFLAGS" -j"$(nproc --all)" Image 2>&1 | tee build.log
+          # Pantau RAM tiap 2 menit (kalau runner mati, log terakhir menunjukkan tahap dan RAM-nya)
+          ( while true; do sleep 120; echo "[monitor] $(date +%T) $(free -m | awk '/Mem:/{printf "ram_pakai=%sMB bebas=%sMB",$3,$4}') $(free -m | awk '/Swap:/{printf "swap_pakai=%sMB",$3}') | $(tail -n1 build.log 2>/dev/null | cut -c1-80)"; done ) &
+          MON_PID=$!
+          # -j3 (bukan semua core) supaya RAM tidak habis dan runner tidak mati di tengah build
+          make "${MAKE_ARGS[@]}" KCFLAGS="$EXTRA_CFLAGS" -j3 Image 2>&1 | tee build.log
+          kill $MON_PID 2>/dev/null || true
 
           ccache -s || true
           test -f out/arch/arm64/boot/Image || { echo "Build gagal: Image tidak ada"; exit 1; }
