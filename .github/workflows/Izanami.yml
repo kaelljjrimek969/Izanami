@@ -756,6 +756,7 @@ jobs:
           export PATH="$HOME/neutron/bin:$PATH"
           export CCACHE_DIR="$HOME/.ccache"
           export CCACHE_MAXSIZE=2G
+          export CCACHE_DISABLE=1
           export CCACHE_BASEDIR="$PWD"
           export KBUILD_BUILD_USER="kaell"
           export KBUILD_BUILD_HOST="github-actions"
@@ -930,7 +931,7 @@ jobs:
           fi
           echo "KCFLAGS: $EXTRA_CFLAGS"
           echo "=== Disk sebelum make ==="; df -h / /mnt || true
-          make "${MAKE_ARGS[@]}" KCFLAGS="$EXTRA_CFLAGS" -j"$(nproc --all)" Image 2>&1 | tee build.log || {
+          make "${MAKE_ARGS[@]}" KCFLAGS="$EXTRA_CFLAGS" -j2 Image > build.log 2>&1 || {
             echo ""
             echo "================ ERROR BUILD (30 baris terakhir) ================"
             tail -30 build.log
