@@ -114,15 +114,20 @@ jobs:
 
       - name: Maksimalkan ruang disk + swap
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          # Bersihkan paket bawaan runner yang besar (Android SDK ~9GB, dotnet, ghc, CodeQL, dll)
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
+            /usr/lib/jvm /usr/share/swift /usr/share/rust || true
+          sudo docker image prune -af || true
+          # Swap 10G di /mnt (disk ephemeral, lebih lega)
           sudo swapoff -a || true
-          sudo rm -f /swapfile
-          sudo fallocate -l 16G /swapfile
-          sudo chmod 600 /swapfile
-          sudo mkswap /swapfile
-          sudo swapon /swapfile
-          df -h /
-          free -h
+          sudo rm -f /swapfile /mnt/swapfile || true
+          sudo fallocate -l 10G /mnt/swapfile || true
+          sudo chmod 600 /mnt/swapfile || true
+          sudo mkswap /mnt/swapfile || true
+          sudo swapon /mnt/swapfile || true
+          echo "=== RAM + swap ==="; free -h
+          echo "=== Disk setelah cleanup ==="; df -h /
 
       - name: Install dependensi
         run: |
@@ -750,7 +755,7 @@ jobs:
           set -o pipefail
           export PATH="$HOME/neutron/bin:$PATH"
           export CCACHE_DIR="$HOME/.ccache"
-          export CCACHE_MAXSIZE=5G
+          export CCACHE_MAXSIZE=2G
           export CCACHE_BASEDIR="$PWD"
           export KBUILD_BUILD_USER="kaell"
           export KBUILD_BUILD_HOST="github-actions"
@@ -924,12 +929,16 @@ jobs:
             fi
           fi
           echo "KCFLAGS: $EXTRA_CFLAGS"
+          echo "=== Disk sebelum make ==="; df -h / /mnt || true
           make "${MAKE_ARGS[@]}" KCFLAGS="$EXTRA_CFLAGS" -j"$(nproc --all)" Image 2>&1 | tee build.log || {
             echo ""
             echo "================ ERROR BUILD (30 baris terakhir) ================"
             tail -30 build.log
             echo "================ DAFTAR BARIS ERROR ================"
             grep -n -i -E "error:|Error [0-9]" build.log | head -20 || true
+            echo "================ DISK & RAM SAAT GAGAL ================"
+            df -h / /mnt || true
+            free -h || true
             echo "================ AKHIR LAPORAN ERROR ================"
             exit 1
           }
